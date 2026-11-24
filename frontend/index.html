@@ -195,7 +195,10 @@
             <button id="disco-tab-queue" class="disco-tab" onclick="setDiscoView('queue')">Up Next</button>
             <button id="disco-tab-library" class="disco-tab" onclick="setDiscoView('library')">Library</button>
           </div>
-          <span id="disco-device" class="disco-pill-static">● Ready</span>
+          <div class="disco-device-wrap">
+            <button id="disco-device" class="disco-pill-btn" onclick="toggleDiscoDevices(event)" title="Switch Spotify device">● Ready</button>
+            <div id="disco-device-menu" class="disco-device-menu" style="display:none" onclick="event.stopPropagation()"></div>
+          </div>
         </div>
       </header>
 
@@ -235,9 +238,28 @@
           </div>
 
           <div class="disco-controls">
+            <button id="disco-shuffle-btn" class="disco-ctrl-btn disco-ctrl-sm" onclick="toggleDiscoShuffle()" title="Shuffle">⇄</button>
             <button class="disco-ctrl-btn" onclick="spotifyControl('prev')">⏮</button>
             <button id="disco-play-btn" class="disco-ctrl-play" onclick="toggleDiscoPlay()">▶</button>
             <button class="disco-ctrl-btn" onclick="spotifyControl('next')">⏭</button>
+            <button id="disco-repeat-btn" class="disco-ctrl-btn disco-ctrl-sm" onclick="cycleDiscoRepeat()" title="Repeat">↻</button>
+            <button id="disco-like-btn" class="disco-ctrl-btn disco-ctrl-sm" onclick="toggleDiscoLike()" title="Save to Liked Songs">♡</button>
+          </div>
+
+          <div class="disco-volume-row">
+            <span class="disco-vol-icon" aria-hidden="true">🔊</span>
+            <input
+              id="disco-volume"
+              type="range"
+              class="disco-scrubber disco-volume-slider"
+              min="0"
+              max="100"
+              value="50"
+              style="--pct:50%"
+              oninput="onDiscoVolumeInput(this)"
+              onchange="onDiscoVolumeCommit(this)"
+            />
+            <span id="disco-volume-val" class="disco-vol-val">50%</span>
           </div>
         </div>
 
@@ -274,7 +296,10 @@
                 </div>
                 <button class="disco-pill-btn" style="background:rgba(52,211,153,0.2);color:#6ee7b7" onclick="playSelectedPlaylist()">▶ Play</button>
               </div>
-              <input id="disco-pl-filter" class="disco-lib-filter" type="text" placeholder="Filter in playlist..." oninput="renderDiscoPlaylistTracks()" />
+              <div class="disco-jump-wrap">
+                <input id="disco-pl-filter" class="disco-lib-filter" type="text" placeholder="Jump to song in playlist..." oninput="onDiscoPlaylistJumpInput()" onkeydown="onDiscoPlaylistJumpKey(event)" />
+                <div id="disco-pl-jump-menu" class="disco-jump-menu no-scrollbar" style="display:none"></div>
+              </div>
               <div id="disco-lib-track-list" class="disco-queue-list no-scrollbar"></div>
             </div>
 

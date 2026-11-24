@@ -120,6 +120,42 @@ struct SpotifyPlayBody {
     uris: Option<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+struct SpotifyVolumeParams {
+    percent: u8,
+}
+
+#[derive(Deserialize)]
+struct SpotifyShuffleParams {
+    state: bool,
+}
+
+#[derive(Deserialize)]
+struct SpotifyRepeatParams {
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct SpotifyTransferBody {
+    device_id: String,
+}
+
+#[derive(Deserialize)]
+struct SpotifyQueueAddParams {
+    uri: String,
+}
+
+#[derive(Deserialize)]
+struct SpotifyLikedParams {
+    track_id: String,
+}
+
+#[derive(Deserialize)]
+struct SpotifyLikeBody {
+    track_id: String,
+    saved: bool,
+}
+
 #[derive(Serialize)]
 struct WifiQrResponse {
     ssid: String,
@@ -341,20 +377,7 @@ async fn api_bambu_print(
 async fn api_spotify_status() -> Json<services::spotify::SpotifyStatus> {
     let st = tokio::task::spawn_blocking(services::spotify::get_now_playing)
         .await
-        .unwrap_or_else(|_| services::spotify::SpotifyStatus {
-            configured: false,
-            connected: false,
-            playing: false,
-            track: String::new(),
-            artist: String::new(),
-            album: String::new(),
-            album_art: String::new(),
-            progress_ms: 0,
-            duration_ms: 0,
-            device_name: String::new(),
-            next_track: String::new(),
-            next_artist: String::new(),
-        });
+        .unwrap_or_default();
     Json(st)
 }
 
@@ -514,6 +537,71 @@ async fn api_spotify_lyrics(Query(params): Query<SpotifyLyricsParams>) -> Json<s
     }
 }
 
+async fn spotify_ok_res<F>(f: F) -> Json<serde_json::Value>
+where
+    F: FnOnce() -> Result<(), String> + Send + 'static,
+{
+    let res = tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match res {
+        Ok(()) => Json(serde_json::json!({ "ok": true })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_devices() -> Json<serde_json::Value> {
+    let res = tokio::task::spawn_blocking(services::spotify::list_devices)
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match res {
+        Ok(devices) => Json(serde_json::json!({ "ok": true, "devices": devices })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_transfer(axum::Json(body): axum::Json<SpotifyTransferBody>) -> Json<serde_json::Value> {
+    spotify_ok_res(move || services::spotify::transfer_playback(&body.device_id)).await
+}
+
+async fn api_spotify_volume(Query(params): Query<SpotifyVolumeParams>) -> Json<serde_json::Value> {
+    let pct = params.percent;
+    spotify_ok_res(move || services::spotify::set_volume(pct)).await
+}
+
+async fn api_spotify_shuffle(Query(params): Query<SpotifyShuffleParams>) -> Json<serde_json::Value> {
+    let st = params.state;
+    spotify_ok_res(move || services::spotify::set_shuffle(st)).await
+}
+
+async fn api_spotify_repeat(Query(params): Query<SpotifyRepeatParams>) -> Json<serde_json::Value> {
+    let st = params.state;
+    spotify_ok_res(move || services::spotify::set_repeat(&st)).await
+}
+
+async fn api_spotify_queue_add(Query(params): Query<SpotifyQueueAddParams>) -> Json<serde_json::Value> {
+    let uri = params.uri;
+    spotify_ok_res(move || services::spotify::add_to_queue(&uri)).await
+}
+
+async fn api_spotify_liked(Query(params): Query<SpotifyLikedParams>) -> Json<serde_json::Value> {
+    let tid = params.track_id;
+    let res = tokio::task::spawn_blocking(move || services::spotify::is_track_saved(&tid))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match res {
+        Ok(saved) => Json(serde_json::json!({ "ok": true, "saved": saved })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_like(axum::Json(body): axum::Json<SpotifyLikeBody>) -> Json<serde_json::Value> {
+    spotify_ok_res(move || services::spotify::set_track_saved(&body.track_id, body.saved)).await
+}
+
 #[tokio::main]
 async fn main() {
     let bambu_state = Arc::new(RwLock::new(services::bambu::BambuState::default()));
@@ -556,7 +644,15 @@ async fn main() {
         .route("/api/spotify/control", post(api_spotify_control))
         .route("/api/spotify/seek", post(api_spotify_seek))
         .route("/api/spotify/queue", get(api_spotify_queue))
+        .route("/api/spotify/queue/add", post(api_spotify_queue_add))
         .route("/api/spotify/lyrics", get(api_spotify_lyrics))
+        .route("/api/spotify/devices", get(api_spotify_devices))
+        .route("/api/spotify/transfer", post(api_spotify_transfer))
+        .route("/api/spotify/volume", post(api_spotify_volume))
+        .route("/api/spotify/shuffle", post(api_spotify_shuffle))
+        .route("/api/spotify/repeat", post(api_spotify_repeat))
+        .route("/api/spotify/liked", get(api_spotify_liked))
+        .route("/api/spotify/like", post(api_spotify_like))
         .route("/api/spotify/playlists", get(api_spotify_playlists))
         .route("/api/spotify/playlist", get(api_spotify_playlist_tracks))
         .route("/api/spotify/search", get(api_spotify_search))

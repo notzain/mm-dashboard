@@ -786,6 +786,7 @@ fn encode_vin_proto(vin: &str) -> Vec<u8> {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 enum ProtoVal<'a> {
     Varint(u64),
     Fixed64(u64),
