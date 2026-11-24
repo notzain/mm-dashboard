@@ -23,14 +23,21 @@ approve the layout, hierarchy, and interactions first.
      variables, clean interactive states for buttons/tabs/forms).
    - Keep the mockup faithful to the target layout, information hierarchy, and
      widget states—not just generic placeholder text.
+   - **Always accommodate different grid sizes**: When mocking up dashboard
+     widgets or grid layouts, include previews across relevant grid sizes
+     (e.g., `1×1`, `2×1`, `4×1`, `2×2`, `4×2`, `1×4`, and both 16:9 horizontal
+     and 9:16 vertical orientations where applicable).
 
 2. **Present & Gather Feedback**:
    - Link the HTML mockup artifact in your response.
    - Ask the user what they want adjusted (layout, density, colors, controls, or
      data displayed) before writing the production UI code.
+   - **Do not exit the mockup stage unless the user explicitly specifies so**:
+     Never proceed to editing production UI files until the user explicitly
+     approves moving to implementation.
 
 3. **Proceed to Implementation**:
-   - Once the user approves or specifies adjustments, implement the real UI in
-     the project's framework (e.g., Slint, Qt, Svelte, React).
+   - Only once the user explicitly specifies to proceed, implement the real UI in
+     the project's framework (e.g., Slint, Qt, Svelte, React, or vanilla HTML/CSS/JS).
    - Skip the mockup step only if the user explicitly asks to skip it or for
      trivial 1-line styling/text tweaks.

@@ -39,20 +39,39 @@ function cycleTheme() {
 applyTheme();
 
 let orientationMode = localStorage.getItem("mm_orientation") || "landscape";
-function gridDims() {
-  return orientationMode === "portrait" ? { cols: 4, rows: 4 } : { cols: 6, rows: 2 };
+function gridDims(mode = orientationMode) {
+  return mode === "portrait" ? { cols: 4, rows: 6 } : { cols: 6, rows: 4 };
 }
 function applyOrientation() {
   document.documentElement.setAttribute("data-orientation", orientationMode);
   const btn = document.getElementById("btn-rotate");
-  if (btn) btn.textContent = orientationMode === "portrait" ? "⟳ Vertical" : "⟳ Landscape";
+  if (btn) btn.textContent = orientationMode === "portrait" ? "⟳ Vertical (9:16)" : "⟳ Landscape (16:9)";
+  const cornerBtn = document.getElementById("corner-rotate-btn");
+  if (cornerBtn) {
+    cornerBtn.title = orientationMode === "portrait" ? "Switch to 16:9 Horizontal" : "Switch to 9:16 Vertical";
+    cornerBtn.textContent = orientationMode === "portrait" ? "▭" : "▯";
+  }
   localStorage.setItem("mm_orientation", orientationMode);
 }
 function toggleOrientation() {
+  const sourceWidgets = currentWidgets();
   orientationMode = orientationMode === "portrait" ? "landscape" : "portrait";
+  const savedRaw = localStorage.getItem(layoutStorageKey());
+  if (savedRaw) {
+    try {
+      widgetsByMode[orientationMode] = JSON.parse(savedRaw);
+    } catch (e) {
+      widgetsByMode[orientationMode] = transferWidgets(sourceWidgets, orientationMode);
+      saveWidgets(widgetsByMode[orientationMode]);
+    }
+  } else {
+    widgetsByMode[orientationMode] = transferWidgets(sourceWidgets, orientationMode);
+    saveWidgets(widgetsByMode[orientationMode]);
+  }
   applyOrientation();
   selection = null;
   renderGrid();
+  relayoutMasonry(true);
 }
 applyOrientation();
 
@@ -953,20 +972,84 @@ function renderNetworkModal() {
 
 // --- Customizable Widget Grid Engine ---
 const DEFAULT_LANDSCAPE = [
-  { id: 1, type: "spotify",    c: 1, r: 1, cs: 4, rs: 1 },
-  { id: 2, type: "polestar",   c: 5, r: 1, cs: 2, rs: 2 },
-  { id: 3, type: "printables", c: 1, r: 2, cs: 2, rs: 1 },
-  { id: 4, type: "bambu",      c: 3, r: 2, cs: 1, rs: 1 },
-  { id: 5, type: "pihole",     c: 4, r: 2, cs: 1, rs: 1 },
+  { id: 1, type: "spotify",    c: 1, r: 1, cs: 4, rs: 2 },
+  { id: 2, type: "polestar",   c: 5, r: 1, cs: 2, rs: 4 },
+  { id: 3, type: "printables", c: 1, r: 3, cs: 2, rs: 2 },
+  { id: 4, type: "bambu",      c: 3, r: 3, cs: 1, rs: 2 },
+  { id: 5, type: "pihole",     c: 4, r: 3, cs: 1, rs: 2 },
 ];
 
 const DEFAULT_PORTRAIT = [
   { id: 1, type: "polestar",   c: 1, r: 1, cs: 4, rs: 2 },
   { id: 2, type: "spotify",    c: 1, r: 3, cs: 4, rs: 1 },
-  { id: 3, type: "printables", c: 1, r: 4, cs: 2, rs: 1 },
-  { id: 4, type: "bambu",      c: 3, r: 4, cs: 1, rs: 1 },
-  { id: 5, type: "wifi",       c: 4, r: 4, cs: 1, rs: 1 },
+  { id: 3, type: "printables", c: 1, r: 4, cs: 2, rs: 2 },
+  { id: 4, type: "bambu",      c: 3, r: 4, cs: 2, rs: 1 },
+  { id: 5, type: "pihole",     c: 3, r: 5, cs: 2, rs: 1 },
 ];
+
+function transferWidgets(sourceList, targetMode) {
+  const { cols, rows } = gridDims(targetMode);
+  const occupied = Array.from({ length: rows + 1 }, () => Array(cols + 1).fill(false));
+
+  function canPlace(c, r, cs, rs) {
+    if (c < 1 || r < 1 || c + cs - 1 > cols || r + rs - 1 > rows) return false;
+    for (let rr = r; rr < r + rs; rr++) {
+      for (let cc = c; cc < c + cs; cc++) {
+        if (occupied[rr][cc]) return false;
+      }
+    }
+    return true;
+  }
+
+  function markPlaced(c, r, cs, rs) {
+    for (let rr = r; rr < r + rs; rr++) {
+      for (let cc = c; cc < c + cs; cc++) {
+        occupied[rr][cc] = true;
+      }
+    }
+  }
+
+  function findSlot(cs, rs) {
+    for (let r = 1; r <= rows - rs + 1; r++) {
+      for (let c = 1; c <= cols - cs + 1; c++) {
+        if (canPlace(c, r, cs, rs)) return { c, r };
+      }
+    }
+    return null;
+  }
+
+  const ordered = [...(sourceList || [])].sort((a, b) => a.r - b.r || a.c - b.c);
+  const placed = [];
+
+  for (const w of ordered) {
+    let targetCs = Math.min(w.cs, cols);
+    let targetRs = Math.min(w.rs, rows);
+    if (targetMode === "portrait" && w.type === "polestar" && w.cs === 2 && w.rs >= 2) {
+      targetCs = 4;
+      targetRs = 2;
+    } else if (targetMode === "landscape" && w.type === "polestar" && w.cs === 4 && w.rs === 2) {
+      targetCs = 2;
+      targetRs = 4;
+    }
+
+    let chosen = null;
+    for (let tryCs = targetCs; tryCs >= 1 && !chosen; tryCs--) {
+      for (let tryRs = targetRs; tryRs >= 1 && !chosen; tryRs--) {
+        const slot = findSlot(tryCs, tryRs);
+        if (slot) {
+          chosen = { id: w.id, type: w.type, c: slot.c, r: slot.r, cs: tryCs, rs: tryRs };
+        }
+      }
+    }
+
+    if (chosen) {
+      markPlaced(chosen.c, chosen.r, chosen.cs, chosen.rs);
+      placed.push(chosen);
+    }
+  }
+
+  return placed;
+}
 
 function layoutStorageKey() {
   return `mm_widgets_v2_${orientationMode}`;
@@ -986,6 +1069,7 @@ let editMode = false;
 let dragging = false;
 let dragStart = null;
 let selection = null;
+let widgetDrag = null;
 let widgetsByMode = {
   landscape: null,
   portrait: null,
@@ -1002,7 +1086,8 @@ function toggleEditMode(on) {
   editMode = on;
   selection = null;
   document.getElementById("edit-toolbar").classList.toggle("open", editMode);
-  document.getElementById("corner-edit-btn").classList.toggle("hidden-mode", editMode);
+  const cornerActions = document.getElementById("corner-actions");
+  if (cornerActions) cornerActions.classList.toggle("hidden-mode", editMode);
   if (!editMode) {
     document.getElementById("picker-bar").classList.remove("open");
   }
@@ -1024,8 +1109,50 @@ function resetPreset() {
   renderGrid();
 }
 
-function isCellOccupied(c, r) {
-  return currentWidgets().some((w) => c >= w.c && c < w.c + w.cs && r >= w.r && r < w.r + w.rs);
+function isCellOccupied(c, r, excludeId = null) {
+  return currentWidgets().some(
+    (w) => w.id !== excludeId && c >= w.c && c < w.c + w.cs && r >= w.r && r < w.r + w.rs
+  );
+}
+
+function canPlaceRect(c, r, cs, rs, excludeId = null) {
+  const { cols, rows } = gridDims();
+  if (c < 1 || r < 1 || c + cs - 1 > cols || r + rs - 1 > rows) return false;
+  for (let rr = r; rr < r + rs; rr++) {
+    for (let cc = c; cc < c + cs; cc++) {
+      if (isCellOccupied(cc, rr, excludeId)) return false;
+    }
+  }
+  return true;
+}
+
+function pointerToGridCell(clientX, clientY) {
+  const grid = document.getElementById("widget-grid");
+  const rect = grid.getBoundingClientRect();
+  const { cols, rows } = gridDims();
+  const relX = Math.max(0, Math.min(rect.width - 1, clientX - rect.left));
+  const relY = Math.max(0, Math.min(rect.height - 1, clientY - rect.top));
+  const c = Math.max(1, Math.min(cols, Math.floor((relX / rect.width) * cols) + 1));
+  const r = Math.max(1, Math.min(rows, Math.floor((relY / rect.height) * rows) + 1));
+  return { c, r };
+}
+
+function updateWidgetDropPreview() {
+  const grid = document.getElementById("widget-grid");
+  if (!grid) return;
+  let preview = document.getElementById("grid-drop-preview");
+  if (!widgetDrag) {
+    if (preview) preview.remove();
+    return;
+  }
+  if (!preview) {
+    preview = document.createElement("div");
+    preview.id = "grid-drop-preview";
+    grid.appendChild(preview);
+  }
+  preview.className = widgetDrag.valid ? "grid-drop-preview" : "grid-drop-preview invalid";
+  preview.style.gridColumn = `${widgetDrag.targetC} / span ${widgetDrag.targetCs}`;
+  preview.style.gridRow = `${widgetDrag.targetR} / span ${widgetDrag.targetRs}`;
 }
 
 function isInSelection(c, r) {
@@ -1103,6 +1230,49 @@ function renderGrid() {
     tile.style.gridColumn = `${w.c} / span ${w.cs}`;
     tile.style.gridRow = `${w.r} / span ${w.rs}`;
     populateWidgetContent(tile, w);
+    if (editMode) {
+      tile.onmousedown = (e) => {
+        if (e.button !== 0 || e.target.closest(".widget-remove, .widget-resize-handle")) return;
+        e.preventDefault();
+        const cell = pointerToGridCell(e.clientX, e.clientY);
+        widgetDrag = {
+          mode: "move",
+          widgetId: w.id,
+          grabOffsetC: cell.c - w.c,
+          grabOffsetR: cell.r - w.r,
+          targetC: w.c,
+          targetR: w.r,
+          targetCs: w.cs,
+          targetRs: w.rs,
+          valid: true,
+        };
+        tile.classList.add("dragging-widget");
+        updateWidgetDropPreview();
+      };
+      const handle = document.createElement("div");
+      handle.className = "widget-resize-handle";
+      handle.title = "Drag to resize";
+      handle.textContent = "↘";
+      handle.onmousedown = (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        widgetDrag = {
+          mode: "resize",
+          widgetId: w.id,
+          baseC: w.c,
+          baseR: w.r,
+          targetC: w.c,
+          targetR: w.r,
+          targetCs: w.cs,
+          targetRs: w.rs,
+          valid: true,
+        };
+        tile.classList.add("resizing-widget");
+        updateWidgetDropPreview();
+      };
+      tile.appendChild(handle);
+    }
     grid.appendChild(tile);
   }
 
@@ -1268,57 +1438,111 @@ function populateWidgetContent(tile, w) {
         </div>
       `;
     } else {
+      ensureSpotifyQuickPlaylists();
       const hasTrack = Boolean(sp.track && sp.track.trim() && sp.track !== "Nothing playing");
       const pct = sp.duration_ms > 0 ? Math.min(100, (sp.progress_ms / sp.duration_ms) * 100) : 0;
       const eqHtml = hasTrack
         ? `<span class="spotify-eq ${sp.playing ? "" : "paused"}" aria-hidden="true"><span></span><span></span><span></span><span></span></span>`
         : "";
-      const nextHtml = hasTrack && sp.next_track
-        ? `<span class="spotify-next-up">Next: ${escapeHtml(sp.next_track)}${sp.next_artist ? " · " + escapeHtml(sp.next_artist) : ""}</span>`
+      const subParts = [];
+      if (sp.artist) subParts.push(escapeHtml(sp.artist));
+      else if (!hasTrack) subParts.push("Start Spotify on any device");
+      const nextLine = hasTrack && sp.next_track
+        ? `<div class="spotify-subline"><span class="sp-next-label">Next:</span> ${escapeHtml(sp.next_track)}${sp.next_artist ? " · " + escapeHtml(sp.next_artist) : ""}</div>`
         : "";
-      const headerActions = hasTrack
-        ? `<span class="muted" style="font-size:11px">${escapeHtml(sp.device_name || "")}</span><button id="home-shuffle-btn" class="chip ${sp.shuffle_state ? "is-on" : ""}" style="padding:3px 9px;font-size:12px" title="Shuffle" onclick="event.stopPropagation(); toggleDiscoShuffle()">⇄</button><button id="home-like-btn" class="chip ${discoTrackLiked ? "is-liked" : ""}" style="padding:3px 9px;font-size:12px" title="Save to Liked Songs" onclick="event.stopPropagation(); toggleDiscoLike()">${discoTrackLiked ? "♥" : "♡"}</button><button class="chip" style="padding:3px 9px;font-size:12px" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>`
-        : `<button class="chip" style="padding:3px 9px;font-size:12px" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>`;
-      tile.innerHTML = `
-        ${header(`SPOTIFY ${eqHtml}${nextHtml}`, headerActions)}
-        <div class="spotify-player">
-          <div class="spotify-left">
-            ${hasTrack && sp.album_art ? `<img class="spotify-art" src="${sp.album_art}" alt="" />` : ""}
-            <div class="spotify-meta">
-              <div class="spotify-title-row">
-                <span class="dot-online" style="background:${sp.playing ? "#34d399" : "#64748b"}"></span>
-                <span class="spotify-track">${escapeHtml(sp.track || "Nothing playing")}</span>
-                <span class="muted spotify-artist">${sp.artist ? "· " + escapeHtml(sp.artist) : (!hasTrack ? "· Start Spotify on any device" : "")}</span>
-              </div>
-              ${hasTrack ? `
-              <input
-                type="range"
-                class="spotify-scrubber"
-                min="0"
-                max="${Math.max(1, sp.duration_ms || 0)}"
-                value="${Math.min(sp.progress_ms || 0, Math.max(1, sp.duration_ms || 0))}"
-                style="--pct:${pct.toFixed(1)}%"
-                onclick="event.stopPropagation()"
-                onmousedown="event.stopPropagation()"
-                oninput="event.stopPropagation(); onSpotifyScrubInput(this)"
-                onchange="event.stopPropagation(); onSpotifyScrubCommit(this)"
-              />
-              <div class="spotify-time-row">
-                <span class="spotify-pos-time">${fmtMs(sp.progress_ms)}</span>
-                <span class="spotify-dur-time">${fmtMs(sp.duration_ms)}</span>
-              </div>
-              ` : ""}
+      const deviceBadge = sp.device_name
+        ? `<span class="sp-device-dot">● ${escapeHtml(sp.device_name)}</span>`
+        : "";
+
+      const playlists = (spotifyPlaylistsCache || []).slice(0, 4);
+      const quickPlayHtml = playlists.length
+        ? `
+          <div class="spotify-quick-play">
+            <div class="spotify-qp-label">Quick Play</div>
+            <div class="spotify-qp-list">
+              ${playlists
+                .map((p) => {
+                  const icon = p.id === "__liked__" ? "♥" : "♫";
+                  const arg = escapeHtml(p.uri || p.id);
+                  return `<button class="spotify-qp-btn ${p.id === "__liked__" ? "liked" : ""}" onclick="event.stopPropagation(); playQuickPlaylist('${arg}')" title="${escapeHtml(p.name)}"><span class="spotify-qp-name">${icon} ${escapeHtml(p.name)}</span><span class="spotify-qp-play">▶</span></button>`;
+                })
+                .join("")}
             </div>
           </div>
-          ${hasTrack ? `
-          <div class="spotify-controls">
-            <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('prev')">⏮</button>
-            <button class="ctrl-btn primary" onclick="event.stopPropagation(); spotifyControl('${sp.playing ? "pause" : "play"}')">${sp.playing ? "⏸" : "▶"}</button>
-            <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('next')">⏭</button>
+        `
+        : "";
+
+      tile.innerHTML = `
+        <div class="spotify-ambient-glow" aria-hidden="true"></div>
+        <div class="spotify-head-mini">
+          <div class="spotify-head-left">
+            <span class="widget-title">SPOTIFY ${eqHtml}</span>
+            ${deviceBadge}
           </div>
-          ` : ""}
+          <div class="spotify-head-right">
+            <button class="chip sp-expand-btn" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>
+            ${removeBtn}
+          </div>
+        </div>
+        <div class="spotify-player">
+          <div class="spotify-top-row">
+            <div class="spotify-left">
+              ${
+                hasTrack && sp.album_art
+                  ? `<img class="spotify-art" src="${sp.album_art}" alt="" />`
+                  : `<div class="spotify-art spotify-art-placeholder" aria-hidden="true">♫</div>`
+              }
+              <div class="spotify-meta">
+                <div class="spotify-title-row">
+                  <span class="dot-online" style="background:${sp.playing ? "#34d399" : "#64748b"}"></span>
+                  <span class="spotify-track">${escapeHtml(sp.track || "Nothing playing")}</span>
+                </div>
+                <div class="muted spotify-artist">${subParts.join(" · ")}</div>
+                ${nextLine}
+              </div>
+            </div>
+            <div class="spotify-actions-wrap">
+              ${
+                hasTrack
+                  ? `
+                  <button class="chip sp-sec-btn ${sp.shuffle_state ? "is-on" : ""}" title="Shuffle" onclick="event.stopPropagation(); toggleDiscoShuffle()">⇄</button>
+                  <div class="spotify-controls">
+                    <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('prev')">⏮</button>
+                    <button class="ctrl-btn primary" onclick="event.stopPropagation(); spotifyControl('${sp.playing ? "pause" : "play"}')">${sp.playing ? "⏸" : "▶"}</button>
+                    <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('next')">⏭</button>
+                  </div>
+                  <button class="chip sp-sec-btn ${discoTrackLiked ? "is-liked" : ""}" title="Save to Liked Songs" onclick="event.stopPropagation(); toggleDiscoLike()">${discoTrackLiked ? "♥" : "♡"}</button>
+                  `
+                  : ""
+              }
+            </div>
+          </div>
+          ${
+            hasTrack
+              ? `
+              <div class="spotify-scrub-row">
+                <span class="spotify-pos-time">${fmtMs(sp.progress_ms)}</span>
+                <input
+                  type="range"
+                  class="spotify-scrubber"
+                  min="0"
+                  max="${Math.max(1, sp.duration_ms || 0)}"
+                  value="${Math.min(sp.progress_ms || 0, Math.max(1, sp.duration_ms || 0))}"
+                  style="--pct:${pct.toFixed(1)}%"
+                  onclick="event.stopPropagation()"
+                  onmousedown="event.stopPropagation()"
+                  oninput="event.stopPropagation(); onSpotifyScrubInput(this)"
+                  onchange="event.stopPropagation(); onSpotifyScrubCommit(this)"
+                />
+                <span class="spotify-dur-time">${fmtMs(sp.duration_ms)}</span>
+              </div>
+              `
+              : ""
+          }
+          ${quickPlayHtml}
         </div>
       `;
+      applySpotifyTileColors(tile, hasTrack ? sp.album_art || "" : "");
     }
   } else if (w.type === "bambu") {
     const b = liveData.bambu;
@@ -1475,7 +1699,46 @@ function populateWidgetContent(tile, w) {
   }
 }
 
-window.addEventListener("mouseup", () => { dragging = false; });
+window.addEventListener("mousemove", (e) => {
+  if (!widgetDrag) return;
+  const { cols, rows } = gridDims();
+  const cell = pointerToGridCell(e.clientX, e.clientY);
+  if (widgetDrag.mode === "move") {
+    widgetDrag.targetC = Math.max(1, Math.min(cols - widgetDrag.targetCs + 1, cell.c - widgetDrag.grabOffsetC));
+    widgetDrag.targetR = Math.max(1, Math.min(rows - widgetDrag.targetRs + 1, cell.r - widgetDrag.grabOffsetR));
+  } else {
+    widgetDrag.targetCs = Math.max(1, Math.min(cols - widgetDrag.baseC + 1, cell.c - widgetDrag.baseC + 1));
+    widgetDrag.targetRs = Math.max(1, Math.min(rows - widgetDrag.baseR + 1, cell.r - widgetDrag.baseR + 1));
+  }
+  widgetDrag.valid = canPlaceRect(
+    widgetDrag.targetC,
+    widgetDrag.targetR,
+    widgetDrag.targetCs,
+    widgetDrag.targetRs,
+    widgetDrag.widgetId
+  );
+  updateWidgetDropPreview();
+});
+
+window.addEventListener("mouseup", () => {
+  dragging = false;
+  if (!widgetDrag) return;
+  const drag = widgetDrag;
+  widgetDrag = null;
+  updateWidgetDropPreview();
+  if (drag.valid) {
+    const list = currentWidgets();
+    const target = list.find((w) => w.id === drag.widgetId);
+    if (target) {
+      target.c = drag.targetC;
+      target.r = drag.targetR;
+      target.cs = drag.targetCs;
+      target.rs = drag.targetRs;
+      saveWidgets(list);
+    }
+  }
+  renderGrid();
+});
 
 function resetPolestarView(btn) {
   const tile = btn.closest(".widget-tile");
@@ -1495,15 +1758,15 @@ function setPolestarColor(color) {
   });
 }
 
-// --- Auto-Hiding Corner Edit Button ---
+// --- Auto-Hiding Corner Controls ---
 let hideCornerTimer = null;
 function wakeCornerButton() {
-  const btn = document.getElementById("corner-edit-btn");
-  if (!btn || editMode) return;
-  btn.classList.add("visible");
+  const actions = document.getElementById("corner-actions");
+  if (!actions || editMode) return;
+  actions.classList.add("visible");
   clearTimeout(hideCornerTimer);
   hideCornerTimer = setTimeout(() => {
-    btn.classList.remove("visible");
+    actions.classList.remove("visible");
   }, 2600);
 }
 window.addEventListener("mousemove", wakeCornerButton);
@@ -1553,7 +1816,7 @@ function getMasonryColumnCount() {
     if (parsed >= 1 && parsed <= 6) return parsed;
   }
   if (window.innerWidth <= 640) return 1;
-  if (window.innerWidth <= 1000) return 2;
+  if (orientationMode === "portrait" || window.innerWidth <= 1000) return 2;
   return 3;
 }
 
@@ -2567,6 +2830,13 @@ function connectSpotify() {
   window.location.href = cid ? `/api/spotify/login?client_id=${encodeURIComponent(cid)}` : "/api/spotify/login";
 }
 async function spotifyControl(action) {
+  if (action === "next") {
+    const firstRow = document.querySelector("#disco-queue-list .sp-track-row:not(.queue-leaving)");
+    if (firstRow) {
+      firstRow.classList.add("queue-leaving");
+      setTimeout(() => firstRow.remove(), 240);
+    }
+  }
   await fetch(`/api/spotify/control?action=${encodeURIComponent(action)}`, { method: "POST" });
   setTimeout(loadSpotifyStatus, 350);
 }
@@ -2575,7 +2845,7 @@ let spotifyScrubbing = false;
 
 function syncSpotifyScrubberUi(posMs, durMs) {
   const pct = durMs > 0 ? Math.min(100, (posMs / durMs) * 100) : 0;
-  document.querySelectorAll(".spotify-scrubber, .disco-scrubber").forEach((el) => {
+  document.querySelectorAll(".spotify-scrubber, .disco-scrubber:not(.disco-volume-slider)").forEach((el) => {
     el.max = Math.max(1, durMs || 1);
     el.value = Math.min(posMs, el.max);
     el.style.setProperty("--pct", `${pct.toFixed(1)}%`);
@@ -2970,12 +3240,20 @@ function setDiscoView(mode) {
   ["lyrics", "queue", "library"].forEach((m) => {
     const pane = document.getElementById(`disco-view-${m}`);
     const tab = document.getElementById(`disco-tab-${m}`);
+    const portTab = document.getElementById(`disco-port-tab-${m}`);
     const active = m === mode;
     if (pane) pane.style.display = active ? "flex" : "none";
     if (tab) tab.classList.toggle("active", active);
+    if (portTab) portTab.classList.toggle("active", active);
   });
-  if (mode === "library" && !spotifyPlaylistsCache.length) {
-    loadDiscoLibrary();
+  if (mode === "library") {
+    if (spotifyPlaylistsCache.length) {
+      showDiscoLibError("");
+      showDiscoLibSub("playlists");
+      renderDiscoLibraryPlaylists();
+    } else {
+      loadDiscoLibrary();
+    }
   }
 }
 
@@ -3277,6 +3555,85 @@ function parseLrc(lrcText) {
 
 let discoArtColorUrl = "";
 
+const coverColorCache = new Map();
+let spotifyQuickPlaylistsRequested = false;
+
+async function ensureSpotifyQuickPlaylists() {
+  if (spotifyQuickPlaylistsRequested || (spotifyPlaylistsCache && spotifyPlaylistsCache.length)) return;
+  spotifyQuickPlaylistsRequested = true;
+  try {
+    const res = await fetch("/api/spotify/playlists");
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.playlists)) {
+      spotifyPlaylistsCache = data.playlists;
+      refreshWidgetsOfType("spotify");
+    }
+  } catch (e) {}
+}
+
+function playQuickPlaylist(uriOrId) {
+  if (!uriOrId) return;
+  if (uriOrId === "__liked__") {
+    openDiscoMode();
+    setTimeout(() => openDiscoPlaylist("__liked__"), 60);
+    return;
+  }
+  sendSpotifyPlay({ context_uri: uriOrId });
+}
+
+function extractCoverColors(artUrl) {
+  if (!artUrl) return Promise.resolve({ c1: "#10b981", c2: "#3b82f6" });
+  if (coverColorCache.has(artUrl)) return Promise.resolve(coverColorCache.get(artUrl));
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = 16;
+        c.height = 16;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const data = ctx.getImageData(0, 0, 16, 16).data;
+
+        const candidates = [];
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const max = Math.max(r, g, b), min = Math.min(r, g, b);
+          const sat = max === 0 ? 0 : (max - min) / max;
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (luma > 30 && luma < 225) {
+            candidates.push({ r, g, b, score: sat * 2 + (luma > 60 ? 0.5 : 0) });
+          }
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        const c1 = candidates[0] || { r: 16, g: 185, b: 129 };
+        const c2 =
+          candidates.find(
+            (p) => Math.abs(p.r - c1.r) + Math.abs(p.g - c1.g) + Math.abs(p.b - c1.b) > 110
+          ) ||
+          candidates[Math.min(12, candidates.length - 1)] || { r: 59, g: 130, b: 246 };
+
+        const colors = { c1: `rgb(${c1.r}, ${c1.g}, ${c1.b})`, c2: `rgb(${c2.r}, ${c2.g}, ${c2.b})` };
+        coverColorCache.set(artUrl, colors);
+        resolve(colors);
+      } catch (e) {
+        resolve({ c1: "#10b981", c2: "#3b82f6" });
+      }
+    };
+    img.onerror = () => resolve({ c1: "#10b981", c2: "#3b82f6" });
+    img.src = artUrl;
+  });
+}
+
+function applySpotifyTileColors(tile, artUrl) {
+  if (!tile) return;
+  extractCoverColors(artUrl).then(({ c1, c2 }) => {
+    tile.style.setProperty("--sp-c1", c1);
+    tile.style.setProperty("--sp-c2", c2);
+  });
+}
+
 function applyDiscoCoverColors(artUrl) {
   const screen = document.getElementById("screen-disco");
   const bg = document.getElementById("disco-art-bg");
@@ -3295,43 +3652,10 @@ function applyDiscoCoverColors(artUrl) {
   if (artUrl === discoArtColorUrl) return;
   discoArtColorUrl = artUrl;
 
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  img.onload = () => {
-    try {
-      const c = document.createElement("canvas");
-      c.width = 16;
-      c.height = 16;
-      const ctx = c.getContext("2d");
-      ctx.drawImage(img, 0, 0, 16, 16);
-      const data = ctx.getImageData(0, 0, 16, 16).data;
-
-      const candidates = [];
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        const max = Math.max(r, g, b), min = Math.min(r, g, b);
-        const sat = max === 0 ? 0 : (max - min) / max;
-        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (luma > 30 && luma < 225) {
-          candidates.push({ r, g, b, score: sat * 2 + (luma > 60 ? 0.5 : 0) });
-        }
-      }
-      candidates.sort((a, b) => b.score - a.score);
-      const c1 = candidates[0] || { r: 192, g: 38, b: 211 };
-      const c2 =
-        candidates.find(
-          (p) => Math.abs(p.r - c1.r) + Math.abs(p.g - c1.g) + Math.abs(p.b - c1.b) > 110
-        ) ||
-        candidates[Math.min(12, candidates.length - 1)] || { r: 79, g: 70, b: 229 };
-
-      screen.style.setProperty("--disco-c1", `rgb(${c1.r}, ${c1.g}, ${c1.b})`);
-      screen.style.setProperty("--disco-c2", `rgb(${c2.r}, ${c2.g}, ${c2.b})`);
-    } catch (e) {
-      screen.style.setProperty("--disco-c1", "#c026d3");
-      screen.style.setProperty("--disco-c2", "#4f46e5");
-    }
-  };
-  img.src = artUrl;
+  extractCoverColors(artUrl).then(({ c1, c2 }) => {
+    screen.style.setProperty("--disco-c1", c1);
+    screen.style.setProperty("--disco-c2", c2);
+  });
 }
 
 function syncDiscoScreen(force = false) {
@@ -3355,16 +3679,20 @@ function syncDiscoScreen(force = false) {
     return;
   }
 
-  if (artEl && fbEl) {
+  [
+    [artEl, fbEl],
+    [document.getElementById("disco-port-art"), document.getElementById("disco-port-art-fallback")],
+  ].forEach(([imgEl, fallbackEl]) => {
+    if (!imgEl || !fallbackEl) return;
     if (sp.album_art) {
-      artEl.src = sp.album_art;
-      artEl.style.display = "block";
-      fbEl.style.display = "none";
+      imgEl.src = sp.album_art;
+      imgEl.style.display = "block";
+      fallbackEl.style.display = "none";
     } else {
-      artEl.style.display = "none";
-      fbEl.style.display = "flex";
+      imgEl.style.display = "none";
+      fallbackEl.style.display = "flex";
     }
-  }
+  });
   applyDiscoCoverColors(sp.album_art || "");
   if (trackEl) trackEl.textContent = sp.track || "Nothing playing";
   if (artistEl) artistEl.textContent = sp.artist || "";
@@ -3500,21 +3828,30 @@ async function seekDiscoTo(ms) {
   setTimeout(loadSpotifyStatus, 350);
 }
 
+let discoQueueKeys = [];
+
 async function loadDiscoQueue() {
   const list = document.getElementById("disco-queue-list");
   if (!list) return;
-  list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">Loading queue...</div>`;
+  if (!list.querySelector(".sp-track-row")) {
+    list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">Loading queue...</div>`;
+  }
   try {
     const res = await fetch("/api/spotify/queue");
     const data = await res.json();
     if (!data.ok) {
-      list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">${escapeHtml(data.error || "Queue unavailable")}</div>`;
+      if (!list.querySelector(".sp-track-row")) {
+        list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">${escapeHtml(data.error || "Queue unavailable")}</div>`;
+      }
       return;
     }
     const queue = data.queue || [];
     const tabQueue = document.getElementById("disco-tab-queue");
+    const portTabQueue = document.getElementById("disco-port-tab-queue");
     const peek = document.getElementById("disco-next-peek");
-    if (tabQueue) tabQueue.textContent = queue.length ? `Up Next (${queue.length})` : "Up Next";
+    const label = queue.length ? `Up Next (${queue.length})` : "Up Next";
+    if (tabQueue) tabQueue.textContent = label;
+    if (portTabQueue) portTabQueue.textContent = label;
     if (peek) {
       if (queue.length) {
         peek.style.display = "inline-flex";
@@ -3524,13 +3861,16 @@ async function loadDiscoQueue() {
       }
     }
     if (!queue.length) {
+      discoQueueKeys = [];
       list.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">Queue is empty</div>`;
       return;
     }
+    const prevSet = new Set(discoQueueKeys);
+    discoQueueKeys = queue.map((t, i) => `${t.uri || t.name}|${i}`);
     list.innerHTML = queue
       .map(
         (t, idx) => `
-        <button class="sp-track-row" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
+        <button class="sp-track-row ${prevSet.size && !prevSet.has(`${t.uri || t.name}|${idx + 1}`) && !prevSet.has(`${t.uri || t.name}|${idx}`) ? "queue-entering" : ""}" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
             <span class="sp-track-num">${idx + 1}</span>
             <div style="min-width:0;flex:1">
@@ -3544,7 +3884,9 @@ async function loadDiscoQueue() {
       )
       .join("");
   } catch (e) {
-    list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">Failed to load queue.</div>`;
+    if (!list.querySelector(".sp-track-row")) {
+      list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">Failed to load queue.</div>`;
+    }
   }
 }
 
@@ -3617,19 +3959,43 @@ async function toggleDiscoLike() {
   }
 }
 
+let discoLastVolume = 50;
+
+function updateDiscoMuteIcon(pct) {
+  const btn = document.getElementById("disco-mute-btn");
+  if (!btn) return;
+  btn.textContent = pct <= 0 ? "🔇" : pct < 50 ? "🔉" : "🔊";
+}
+
 function onDiscoVolumeInput(input) {
   discoVolumeDragging = true;
   const pct = Number(input.value);
+  if (pct > 0) discoLastVolume = pct;
   input.style.setProperty("--pct", `${pct}%`);
-  const val = document.getElementById("disco-volume-val");
-  if (val) val.textContent = `${pct}%`;
+  updateDiscoMuteIcon(pct);
 }
 
 async function onDiscoVolumeCommit(input) {
   const pct = Number(input.value);
   discoVolumeDragging = false;
+  if (pct > 0) discoLastVolume = pct;
   if (liveData.spotify) liveData.spotify.volume_percent = pct;
+  updateDiscoMuteIcon(pct);
   await fetch(`/api/spotify/volume?percent=${pct}`, { method: "POST" });
+}
+
+async function toggleDiscoMute() {
+  const slider = document.getElementById("disco-volume");
+  const current = slider ? Number(slider.value) : (liveData.spotify?.volume_percent ?? 50);
+  if (current > 0) discoLastVolume = current;
+  const next = current > 0 ? 0 : Math.max(10, discoLastVolume || 50);
+  if (slider) {
+    slider.value = next;
+    slider.style.setProperty("--pct", `${next}%`);
+  }
+  if (liveData.spotify) liveData.spotify.volume_percent = next;
+  updateDiscoMuteIcon(next);
+  await fetch(`/api/spotify/volume?percent=${next}`, { method: "POST" });
 }
 
 async function toggleDiscoDevices(ev) {

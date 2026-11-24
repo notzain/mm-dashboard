@@ -26,7 +26,7 @@
       <div id="edit-toolbar" class="edit-toolbar">
         <div class="edit-toolbar-left">
           <span class="edit-badge">Edit Grid</span>
-          <span class="muted" style="font-size:12px">Click &amp; drag empty slots to place a widget</span>
+          <span class="muted" style="font-size:12px">Drag widgets to move · Drag ↘ corner to resize · Drag empty slots to add</span>
         </div>
         <div class="edit-toolbar-actions">
           <button id="btn-location" class="pill-btn" onclick="openLocationPicker()">📍 <span id="toolbar-city">Location</span></button>
@@ -100,10 +100,15 @@
       <!-- Main Widget Grid -->
       <div id="widget-grid" class="widget-grid"></div>
 
-      <!-- Inconspicuous Auto-Hiding Corner Edit Button -->
-      <button id="corner-edit-btn" class="corner-edit-btn" onclick="toggleEditMode(true)" title="Customize Grid">
-        ⊞
-      </button>
+      <!-- Inconspicuous Auto-Hiding Corner Controls -->
+      <div id="corner-actions" class="corner-actions">
+        <button id="corner-rotate-btn" class="corner-btn" onclick="toggleOrientation()" title="Switch 16:9 / 9:16 Layout">
+          ⟳
+        </button>
+        <button id="corner-edit-btn" class="corner-btn" onclick="toggleEditMode(true)" title="Customize Grid">
+          ⊞
+        </button>
+      </div>
     </section>
 
     <!-- SCREEN 1: Unified 3D Models Browser (MakerWorld & Printables Tabs) -->
@@ -198,6 +203,22 @@
             <button id="disco-tab-queue" class="disco-tab" onclick="setDiscoView('queue')">Up Next</button>
             <button id="disco-tab-library" class="disco-tab" onclick="setDiscoView('library')">Library</button>
           </div>
+          <div class="disco-vol-yt">
+            <button id="disco-mute-btn" class="disco-vol-btn" onclick="toggleDiscoMute()" title="Mute / Unmute">🔊</button>
+            <div class="disco-vol-drawer">
+              <input
+                id="disco-volume"
+                type="range"
+                class="disco-scrubber disco-volume-slider"
+                min="0"
+                max="100"
+                value="50"
+                style="--pct:50%"
+                oninput="onDiscoVolumeInput(this)"
+                onchange="onDiscoVolumeCommit(this)"
+              />
+            </div>
+          </div>
           <div class="disco-device-wrap">
             <button id="disco-device" class="disco-pill-btn" onclick="toggleDiscoDevices(event)" title="Switch Spotify device">● Ready</button>
             <div id="disco-device-menu" class="disco-device-menu" style="display:none" onclick="event.stopPropagation()"></div>
@@ -206,7 +227,7 @@
       </header>
 
       <main class="disco-stage">
-        <!-- Left Anchor: Floating Cover Art, Track, Scrubber & Controls -->
+        <!-- Left Anchor: Floating Cover Art, Track, Scrubber & Controls (Fixed Bottom Dock in Portrait) -->
         <div class="disco-anchor">
           <div class="disco-art-wrap">
             <img id="disco-art" src="" alt="Album art" style="display:none" />
@@ -248,27 +269,22 @@
             <button id="disco-repeat-btn" class="disco-ctrl-btn disco-ctrl-sm" onclick="cycleDiscoRepeat()" title="Repeat">↻</button>
             <button id="disco-like-btn" class="disco-ctrl-btn disco-ctrl-sm" onclick="toggleDiscoLike()" title="Save to Liked Songs">♡</button>
           </div>
+        </div>
 
-          <div class="disco-volume-row">
-            <span class="disco-vol-icon" aria-hidden="true">🔊</span>
-            <input
-              id="disco-volume"
-              type="range"
-              class="disco-scrubber disco-volume-slider"
-              min="0"
-              max="100"
-              value="50"
-              style="--pct:50%"
-              oninput="onDiscoVolumeInput(this)"
-              onchange="onDiscoVolumeCommit(this)"
-            />
-            <span id="disco-volume-val" class="disco-vol-val">50%</span>
-          </div>
+        <!-- Portrait Bottom Tab Switcher (hidden in landscape) -->
+        <div class="disco-tabs disco-tabs-portrait" role="tablist">
+          <button id="disco-port-tab-lyrics" class="disco-tab active" onclick="setDiscoView('lyrics')">Lyrics</button>
+          <button id="disco-port-tab-queue" class="disco-tab" onclick="setDiscoView('queue')">Up Next</button>
+          <button id="disco-port-tab-library" class="disco-tab" onclick="setDiscoView('library')">Library</button>
         </div>
 
         <!-- Right Stage: Floating Karaoke Lyrics OR Up Next OR Library -->
         <div class="disco-right">
           <div id="disco-view-lyrics" class="disco-right-pane">
+            <div id="disco-port-art-wrap" class="disco-art-wrap disco-port-art-wrap">
+              <img id="disco-port-art" src="" alt="Album art" style="display:none" />
+              <div id="disco-port-art-fallback" class="disco-art-fallback">♫</div>
+            </div>
             <div id="disco-lyrics-box" class="disco-lyrics-box lyrics-mask no-scrollbar"></div>
           </div>
           <div id="disco-view-queue" class="disco-right-pane" style="display:none">
