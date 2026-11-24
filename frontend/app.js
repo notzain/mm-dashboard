@@ -1358,7 +1358,7 @@ function populateWidgetContent(tile, w) {
     if (connected) {
       if (hasCoords) {
         const locLabel = ps.location_address || `${ps.latitude.toFixed(4)}, ${ps.longitude.toFixed(4)}`;
-        locHtml = `<button class="polestar-loc-link link-accent" onclick="event.stopPropagation(); openPolestarMapModal()">📍 ${escapeHtml(locLabel)}</button>`;
+        locHtml = `<button class="polestar-loc-link" onclick="event.stopPropagation(); openPolestarMapModal()">📍 ${escapeHtml(locLabel)}</button>`;
       } else {
         locHtml = `<span class="muted">Connected</span>`;
       }
@@ -1401,20 +1401,24 @@ function populateWidgetContent(tile, w) {
     const socFillClass = isLowBattery ? "low" : isChargeComplete ? "complete" : "";
     tile.innerHTML = `
       ${header(title, `<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
-      <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
-      <div class="polestar-colors" style="margin-top:8px">
-        <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
-        <div class="swatches">${swatches}</div>
-      </div>
-      <div class="polestar-telemetry">
-        <div class="polestar-foot">
-          <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
-          <span class="polestar-range">${escapeHtml(rangeStr)}</span>
+      <div class="polestar-body">
+        <div class="polestar-visual">
+          <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
+          <div class="polestar-colors">
+            <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
+            <div class="swatches">${swatches}</div>
+          </div>
         </div>
-        <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
-        <div class="polestar-meta">
-          ${locHtml}
-          ${odoHtml}
+        <div class="polestar-telemetry">
+          <div class="polestar-foot">
+            <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
+            <span class="polestar-range">${escapeHtml(rangeStr)}</span>
+          </div>
+          <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
+          <div class="polestar-meta">
+            ${locHtml}
+            ${odoHtml}
+          </div>
         </div>
       </div>
     `;
