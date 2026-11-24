@@ -132,7 +132,77 @@ async function loadWeather() {
     if (hw) hw.textContent = `Wind ${liveData.weather.wind_kmh} · Stockholm`;
     if (hi) hi.innerHTML = weatherIconSvg(liveData.weather.kind);
     refreshWidgetsOfType("weather");
+    const weatherModal = document.getElementById("modal-weather");
+    if (weatherModal && weatherModal.classList.contains("open")) {
+      renderWeatherModal();
+    }
   } catch (e) {}
+}
+
+function weatherEmoji(kind) {
+  switch (kind) {
+    case "clear": return "☀";
+    case "rain": return "🌧";
+    case "snow": return "❄";
+    case "storm": return "⛈";
+    case "fog": return "🌫";
+    default: return "⛅";
+  }
+}
+
+function openWeatherModal() {
+  renderWeatherModal();
+  openModal("modal-weather");
+}
+
+function renderWeatherModal() {
+  const w = liveData.weather || {};
+  const title = document.getElementById("weather-modal-title");
+  const sub = document.getElementById("weather-modal-sub");
+  const banner = document.getElementById("weather-modal-banner");
+  const strip = document.getElementById("weather-hourly-strip");
+  if (!title || !sub || !banner || !strip) return;
+
+  title.textContent = `${w.temp_c || "--°C"} · ${w.description || "Weather"}`;
+  sub.textContent = `Wind ${w.wind_kmh || "-- km/h"} · Next ${(w.hourly || []).length || 0} hours`;
+
+  const hourly = Array.isArray(w.hourly) ? w.hourly : [];
+  const pills = [];
+  if (w.rain_soon) {
+    pills.push(`<span class="weather-pill rain">☔ Rain at ${escapeHtml(w.rain_soon_time || "soon")}</span>`);
+  }
+  if (w.frost_risk) {
+    pills.push(`<span class="weather-pill frost">❄ Frost risk</span>`);
+  }
+
+  if (hourly.length > 0) {
+    const temps = hourly.map((h) => Number(h.temp_c));
+    const minT = Math.min(...temps);
+    const maxT = Math.max(...temps);
+    banner.style.display = "flex";
+    banner.innerHTML = `${pills.join("")}<span class="muted">Min ${minT}°C · Max ${maxT}°C over next ${hourly.length}h</span>`;
+
+    strip.innerHTML = hourly
+      .slice(0, 8)
+      .map((h) => {
+        const isRain = h.precip_prob >= 50 || h.kind === "rain" || h.kind === "storm";
+        const isFrost = Number(h.temp_c) <= 2;
+        const cls = isRain ? "rain-risk" : isFrost ? "frost-risk" : "";
+        return `
+          <div class="weather-hour-cell ${cls}" title="${escapeHtml(h.description || "")}">
+            <span class="weather-hour-time">${escapeHtml(h.time)}</span>
+            <span class="weather-hour-icon">${weatherEmoji(h.kind)}</span>
+            <span class="weather-hour-temp">${escapeHtml(String(h.temp_c))}°</span>
+            <span class="weather-hour-pop">${escapeHtml(String(h.precip_prob))}%</span>
+          </div>
+        `;
+      })
+      .join("");
+  } else {
+    banner.style.display = pills.length ? "flex" : "none";
+    banner.innerHTML = pills.join("");
+    strip.innerHTML = `<div class="muted" style="font-size:12px">Hourly forecast unavailable right now.</div>`;
+  }
 }
 
 async function loadPihole() {
@@ -428,20 +498,39 @@ function populateWidgetContent(tile, w) {
     `;
   } else if (w.type === "weather") {
     tile.classList.add("clickable");
-    tile.onclick = () => { if (!editMode) loadWeather(); };
+    tile.onclick = () => { if (!editMode) openWeatherModal(); };
+    const wData = liveData.weather || {};
+    const warningPills = [];
+    if (wData.rain_soon) {
+      warningPills.push(`<span class="weather-pill rain">☔ ${escapeHtml(wData.rain_soon_time || "Rain")}</span>`);
+    }
+    if (wData.frost_risk) {
+      warningPills.push(`<span class="weather-pill frost">❄ Frost</span>`);
+    }
     tile.innerHTML = `
-      ${header("WEATHER")}
+      ${header("WEATHER", warningPills.join(""))}
       <div style="margin:auto 0">
-        <div class="w-weather-temp">${escapeHtml(liveData.weather.temp_c)}</div>
-        <div class="muted" style="font-size:13px;margin-top:4px">${escapeHtml(liveData.weather.description)}</div>
-        <div class="muted" style="font-size:12px">Wind ${escapeHtml(liveData.weather.wind_kmh)}</div>
+        <div class="w-weather-temp">${escapeHtml(wData.temp_c || "--°C")}</div>
+        <div class="muted" style="font-size:13px;margin-top:4px">${escapeHtml(wData.description || "")}</div>
+        <div class="muted" style="font-size:12px">Wind ${escapeHtml(wData.wind_kmh || "-- km/h")}</div>
       </div>
-      <div class="muted" style="font-size:11px">Stockholm · Tap to refresh</div>
+      <div class="muted" style="font-size:11px">Stockholm · Tap for hourly outlook</div>
     `;
   } else if (w.type === "polestar") {
     const ps = liveData.polestar;
     const connected = ps && ps.connected;
     const title = connected && ps.model ? ps.model.toUpperCase() : "POLESTAR 2";
+    const socPct = connected && ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : 78;
+    const isLowBattery = Boolean(connected && ps.battery_pct != null && socPct <= 20);
+    const isChargeComplete = Boolean(connected && ps.charging_status === "Complete");
+
+    tile.classList.remove("polestar-alert-low", "polestar-alert-complete");
+    if (isLowBattery && ps.charging_status !== "Charging") {
+      tile.classList.add("polestar-alert-low");
+    } else if (isChargeComplete) {
+      tile.classList.add("polestar-alert-complete");
+    }
+
     const socText = connected && ps.battery_pct != null ? `${ps.battery_pct}% SoC` : "78% SoC";
     const rangeStr = connected && ps.range_km != null ? `${ps.range_km} km` : "342 km";
     const hasCoords = connected && ps.latitude != null && ps.longitude != null;
@@ -458,11 +547,18 @@ function populateWidgetContent(tile, w) {
     }
 
     let badgeText = "Demo · Connect";
+    let badgeClass = "";
     if (connected) {
       if (ps.charging_status === "Charging" && ps.charging_power_kw) {
         badgeText = `Charging · ${ps.charging_power_kw} kW`;
       } else if (ps.charging_status === "Charging" && ps.time_to_full_min) {
         badgeText = `Charging · ${ps.time_to_full_min}m`;
+      } else if (isLowBattery) {
+        badgeText = "⚠ Low Battery";
+        badgeClass = "low";
+      } else if (isChargeComplete) {
+        badgeText = "✓ Charge Complete";
+        badgeClass = "complete";
       } else {
         badgeText = ps.charging_status || "Connected";
       }
@@ -481,19 +577,19 @@ function populateWidgetContent(tile, w) {
           `<button class="swatch ${liveData.polestarColor === c.name ? "active" : ""}" style="background:${c.hex}" title="${c.name}" onclick="event.stopPropagation(); setPolestarColor('${c.name}')"></button>`
       )
       .join("");
-    const socPct = connected && ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : 78;
+    const socFillClass = isLowBattery ? "low" : isChargeComplete ? "complete" : "";
     tile.innerHTML = `
-      ${header(title, `<button class="charge-badge" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
+      ${header(title, `<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
       <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
       <div class="polestar-colors" style="margin-top:8px">
         <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
         <div class="swatches">${swatches}</div>
       </div>
       <div class="polestar-foot" style="margin-top:4px">
-        <strong>${escapeHtml(socText)}</strong>
+        <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
         <span class="muted">${escapeHtml(rangeStr)}${locHtml}</span>
       </div>
-      <div class="soc-bar-track"><div class="soc-bar-fill" style="width:${socPct}%"></div></div>
+      <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
     `;
     const canvas = tile.querySelector(".polestar-3d-canvas");
     if (canvas && window.Polestar3DViewer) {

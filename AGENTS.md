@@ -32,6 +32,7 @@ A smart-home / MagicMirror-style dashboard with a Rust (Axum) backend and a vani
 ## Agent Conventions
 
 - **Feature tracking**: Follow `.agents/skills/local-issue-tracker/SKILL.md` — document any new feature as an issue file in `issues/` and delete the file once the feature is complete.
+- **Design pushback**: Follow `.agents/skills/critical-design-review/SKILL.md` — push back on questionable features or designs that are impossible, require huge hacks, or violate well-known principles.
 - **UI changes**: Follow `.agents/skills/ui-mockup-first/SKILL.md` — create a self-contained HTML mockup artifact for layout/visual changes and gather user feedback before editing `frontend/`.
 - **Vanilla frontend**: `frontend/` uses plain HTML, CSS, and JS without a bundler or framework. Keep it dependency-free unless explicitly requested.
 - **Secrets**: Never commit credentials, OAuth tokens, or `.env` files.

@@ -174,12 +174,7 @@ struct SearchResponse {
 async fn api_weather() -> Json<services::weather::WeatherData> {
     let data = tokio::task::spawn_blocking(|| services::weather::fetch_weather(59.3293, 18.0686))
         .await
-        .unwrap_or_else(|_| services::weather::WeatherData {
-            temp_c: "4°C".into(),
-            description: "Offline".into(),
-            wind_kmh: "12 km/h".into(),
-            kind: "cloudy".into(),
-        });
+        .unwrap_or_else(|_| services::weather::fallback_weather());
     Json(data)
 }
 

@@ -2097,3 +2097,69 @@ html[data-orientation="portrait"] .widget-grid {
   .disco-art-wrap { max-width: 180px; }
   .disco-controls { justify-content: center; }
 }
+
+/* Morning Context: Weather Warnings & Hourly Modal */
+.weather-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.weather-pill.rain { background: #3b260b; color: #fbbf24; }
+.weather-pill.frost { background: #0f2438; color: #7dd3fc; }
+
+.weather-summary-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  font-size: 12px;
+}
+
+.weather-hourly-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(66px, 1fr));
+  gap: 8px;
+}
+
+.weather-hour-cell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 6px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: center;
+}
+.weather-hour-cell.rain-risk {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(59, 38, 11, 0.28);
+}
+.weather-hour-cell.frost-risk {
+  border-color: rgba(125, 211, 252, 0.45);
+  background: rgba(15, 36, 56, 0.35);
+}
+.weather-hour-time { font-size: 11px; color: var(--muted); font-weight: 600; }
+.weather-hour-icon { font-size: 18px; line-height: 1.1; }
+.weather-hour-temp { font-size: 14px; font-weight: 700; }
+.weather-hour-pop { font-size: 11px; color: #7dd3fc; }
+
+/* Polestar Low Battery & Charge Complete Highlights */
+.charge-badge.low { background: #3b1219; color: #f87171; }
+.charge-badge.complete { background: #0f2922; color: #34d399; }
+.soc-bar-fill.low { background: #f87171; }
+.soc-bar-fill.complete { background: #34d399; }
+.polestar-soc-low { color: #f87171; }
+.widget-tile.polestar-alert-low { border-color: rgba(248, 113, 113, 0.5); }
+.widget-tile.polestar-alert-complete { border-color: rgba(52, 211, 153, 0.45); }

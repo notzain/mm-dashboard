@@ -74,7 +74,7 @@
               <span class="clock-sec" data-bind="sec">00</span>
             </div>
             <div class="hero-divider"></div>
-            <button class="weather-block" onclick="loadWeather()" title="Click to refresh weather">
+            <button class="weather-block" onclick="openWeatherModal()" title="Click for hourly outlook">
               <div id="hero-weather-icon" class="weather-icon-badge" aria-hidden="true"></div>
               <div class="weather-meta">
                 <div class="weather-top-line">
@@ -529,6 +529,25 @@
             <div id="sp-track-list" class="sp-track-list"></div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Weather Hourly Outlook -->
+    <div id="modal-weather" class="modal" onclick="closeModal('modal-weather')">
+      <div class="modal-card wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <div class="label">STOCKHOLM · MORNING OUTLOOK</div>
+            <h3 id="weather-modal-title">--°C</h3>
+            <div id="weather-modal-sub" class="muted" style="font-size:12px">Loading hourly forecast...</div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn-secondary" onclick="loadWeather()">↻ Refresh</button>
+            <button class="btn-secondary" onclick="closeModal('modal-weather')">Close</button>
+          </div>
+        </div>
+        <div id="weather-modal-banner" class="weather-summary-banner" style="display:none"></div>
+        <div id="weather-hourly-strip" class="weather-hourly-strip"></div>
       </div>
     </div>
 
