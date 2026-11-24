@@ -1779,44 +1779,76 @@ html[data-orientation="portrait"] .bambu-inputs {
 .sel-info { font-size: 12px; font-weight: 700; color: var(--accent); }
 .picker-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* Ambient Time + Weather + Date Hero */
+/* Ambient Time + Weather + Date Hero (Landscape: 2C Quiet Status Strip + Clock/Date Left + Weather Right) */
 .hero-ambient {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  align-items: end;
+  column-gap: 24px;
+  row-gap: 4px;
   padding: 4px 4px 18px 4px;
   flex-shrink: 0;
-  flex-wrap: wrap;
 }
-.hero-main {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
+.hero-main { display: contents; }
+.time-weather-row { display: contents; }
 .hero-pills {
-  display: flex;
+  grid-column: 1;
+  grid-row: 1;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .hero-pill {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 11px;
-  border-radius: 999px;
+  padding: 0;
+  border-radius: 0;
   font-size: 12px;
   color: var(--muted);
-  background: color-mix(in srgb, var(--card) 68%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: none;
+  border: none;
+}
+.hero-pill + .hero-pill::before {
+  content: "·";
+  color: var(--muted);
+  opacity: 0.45;
+  margin-right: 3px;
 }
 .hero-pill strong { color: var(--text); font-weight: 600; }
-.hero-pill-btn { transition: border-color 0.16s ease, transform 0.16s ease; }
-.hero-pill-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
-.hero-date-col { text-align: right; }
+.hero-pill-btn { transition: color 0.16s ease; }
+.hero-pill-btn:hover { color: var(--text); }
+.hero-ambient .clock-wrap {
+  grid-column: 1;
+  grid-row: 2;
+}
+.hero-ambient .hero-divider { display: none; }
+.hero-ambient .weather-block {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  align-self: end;
+  flex-direction: row-reverse;
+  text-align: right;
+}
+.hero-ambient .weather-sub-line { justify-content: flex-end; }
+.hero-date-col {
+  grid-column: 1;
+  grid-row: 3;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  margin-top: 2px;
+}
+.hero-date-col .date-str { font-size: 14px; font-weight: 600; }
+.hero-date-col .week-str { font-size: 13px; margin-top: 0; }
+.hero-date-col .week-str::before {
+  content: "·";
+  margin-right: 8px;
+  opacity: 0.5;
+}
 html[data-orientation="portrait"] .hero-ambient {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1831,18 +1863,33 @@ html[data-orientation="portrait"] .hero-main { display: contents; }
 html[data-orientation="portrait"] .hero-date-col {
   grid-column: 1;
   grid-row: 1;
+  display: block;
   text-align: left;
   min-width: 0;
+  margin-top: 0;
 }
+html[data-orientation="portrait"] .hero-date-col .week-str::before { content: none; }
 html[data-orientation="portrait"] .hero-pills {
   grid-column: 2;
   grid-row: 1;
+  display: flex;
   justify-content: flex-end;
   flex-wrap: nowrap;
+  gap: 8px;
 }
+html[data-orientation="portrait"] .hero-pill {
+  padding: clamp(5px, 0.7vw, 12px) clamp(10px, 1.4vw, 24px);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 68%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+html[data-orientation="portrait"] .hero-pill + .hero-pill::before { content: none; }
 html[data-orientation="portrait"] .time-weather-row {
   grid-column: 1 / -1;
   grid-row: 2;
+  display: flex;
   width: 100%;
   justify-content: space-between;
   flex-wrap: nowrap;
@@ -1851,7 +1898,12 @@ html[data-orientation="portrait"] .time-weather-row {
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 html[data-orientation="portrait"] .hero-divider { display: none; }
-html[data-orientation="portrait"] .weather-block { gap: clamp(10px, 1.8vw, 24px); }
+html[data-orientation="portrait"] .weather-block {
+  flex-direction: row;
+  text-align: left;
+  gap: clamp(10px, 1.8vw, 24px);
+}
+html[data-orientation="portrait"] .weather-sub-line { justify-content: flex-start; }
 
 .widget-grid {
   flex: 1;
