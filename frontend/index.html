@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=30" />
+  <link rel="stylesheet" href="/styles.css?v=31" />
 </head>
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -102,14 +102,18 @@
       </button>
     </section>
 
-    <!-- SCREEN 1: Printables 3-Column Masonry Browser -->
+    <!-- SCREEN 1: Unified 3D Models Browser (MakerWorld & Printables Tabs) -->
     <section id="screen-printables" class="screen">
       <header class="sub-header">
         <div class="sub-left">
           <button class="btn-secondary" onclick="showScreen('home')">← Home</button>
-          <h2>Printables</h2>
+          <div class="model-source-tabs" role="tablist">
+            <button id="tab-makerworld" type="button" class="model-source-tab active" onclick="setModelSource('makerworld')">MakerWorld</button>
+            <button id="tab-printables" type="button" class="model-source-tab" onclick="setModelSource('printables')">Printables</button>
+          </div>
         </div>
         <div class="sub-right">
+          <button id="mw-auth-pill" type="button" class="bambu-cloud-pill" onclick="openBambuCloudModal()">Bambu Cloud</button>
           <div class="grid-size-picker" role="group" aria-label="Grid columns">
             <span class="muted" style="font-size:12px">Grid</span>
             <button type="button" class="grid-size-btn" data-cols="auto" onclick="setPrintablesGridSize('auto')">Auto</button>
@@ -118,23 +122,17 @@
             <button type="button" class="grid-size-btn" data-cols="4" onclick="setPrintablesGridSize('4')">4</button>
             <button type="button" class="grid-size-btn" data-cols="5" onclick="setPrintablesGridSize('5')">5</button>
           </div>
-          <div class="bambu-pill"><span id="bambu-pill-name">Bambu Lab</span>: <span id="bambu-status">Offline</span></div>
+          <button id="bambu-status-badge" type="button" class="fit-badge warn" onclick="openBambuModal()">● Offline</button>
         </div>
       </header>
 
-      <form class="search-bar" onsubmit="event.preventDefault(); searchPrintables();">
-        <input id="search-input" type="text" placeholder="Search Printables models (e.g. Pi 5 case, Gridfinity, Polestar)..." />
+      <form class="search-bar" onsubmit="event.preventDefault(); searchModels();">
+        <input id="search-input" type="text" placeholder="Search MakerWorld models..." />
         <button type="submit" class="btn-primary">Search</button>
         <span id="search-status" class="status-badge">Ready</span>
       </form>
 
-      <div class="chips">
-        <button class="chip" onclick="quickSearch('')">Trending</button>
-        <button class="chip" onclick="quickSearch('Raspberry Pi')">Raspberry Pi</button>
-        <button class="chip" onclick="quickSearch('Gridfinity')">Gridfinity</button>
-        <button class="chip" onclick="quickSearch('Polestar')">Polestar</button>
-        <button class="chip" onclick="quickSearch('Bambu A1')">Bambu A1</button>
-      </div>
+      <div id="model-chips" class="chips"></div>
 
       <div class="grid-scroll">
         <div id="printables-grid" class="masonry-grid"></div>
@@ -164,7 +162,7 @@
             <p id="detail-author" class="muted"></p>
           </div>
           <div class="detail-card">
-            <div class="label">INCLUDED FILES</div>
+            <div id="detail-files-label" class="label">INCLUDED FILES</div>
             <div id="detail-stls" class="stl-list"></div>
           </div>
         </div>
@@ -432,18 +430,59 @@
       <div class="modal-card wide" onclick="event.stopPropagation()">
         <div class="modal-head">
           <div>
-            <div class="label">SEND TO BAMBU LAB A1</div>
+            <div class="label">SEND TO BAMBU PRINTER</div>
             <h3 id="print-modal-title">Model</h3>
+            <div id="print-modal-meta" class="muted" style="font-size:12px;margin-top:2px"></div>
           </div>
           <span id="print-online-badge" class="fit-badge warn">● Offline</span>
         </div>
 
         <div class="label">SELECT FILAMENT SLOT</div>
         <div id="print-slot-list" class="slot-list"></div>
+        <div id="print-modal-feedback" class="muted" style="font-size:12px"></div>
 
         <div class="modal-head">
           <button class="btn-secondary" onclick="closeModal('modal-print')">Cancel</button>
-          <button id="btn-confirm-print" class="btn-success" onclick="confirmBambuPrint()">Start Print on A1</button>
+          <button id="btn-confirm-print" class="btn-success" onclick="confirmBambuPrint()">Start Print</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Bambu Cloud Account (for MakerWorld Downloads) -->
+    <div id="modal-bambu-cloud" class="modal" onclick="closeModal('modal-bambu-cloud')">
+      <div class="modal-card wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <h3>Bambu Cloud Account</h3>
+            <div id="mw-cloud-sub" class="muted" style="font-size:12px">Sign in to download MakerWorld print profiles</div>
+          </div>
+          <span id="mw-cloud-badge" class="fit-badge warn">● Signed out</span>
+        </div>
+
+        <div id="mw-cloud-msg" class="muted" style="font-size:12px"></div>
+
+        <div id="mw-cloud-login-box" class="bambu-connect-box">
+          <div class="bambu-inputs" style="grid-template-columns:1fr">
+            <input id="mw-cloud-email" type="email" placeholder="Bambu Lab Email" />
+            <input id="mw-cloud-pass" type="password" placeholder="Password" />
+            <input id="mw-cloud-code" type="text" placeholder="6-digit Email Verification Code" style="display:none" />
+          </div>
+          <div class="modal-head">
+            <button class="btn-secondary" onclick="closeModal('modal-bambu-cloud')">Close</button>
+            <button id="mw-cloud-submit-btn" class="btn-primary" onclick="submitBambuCloudLogin()">Sign In</button>
+          </div>
+          <details style="margin-top:4px">
+            <summary class="muted" style="font-size:11px;cursor:pointer">Or paste Bambu Cloud token manually</summary>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <input id="mw-cloud-token" type="password" placeholder="Paste accessToken..." style="flex:1;background:rgba(2,6,23,0.5);border:1px solid var(--border);border-radius:8px;padding:7px 10px;color:var(--text);font-size:12px" />
+              <button class="btn-secondary" onclick="saveBambuCloudToken()">Save Token</button>
+            </div>
+          </details>
+        </div>
+
+        <div id="mw-cloud-signedin-box" class="modal-head" style="display:none">
+          <button class="btn-secondary" onclick="closeModal('modal-bambu-cloud')">Close</button>
+          <button class="btn-secondary" onclick="logoutBambuCloud()">Sign Out</button>
         </div>
       </div>
     </div>

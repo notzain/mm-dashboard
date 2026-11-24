@@ -72,6 +72,48 @@ struct BambuControlBody {
 }
 
 #[derive(Deserialize)]
+struct MakerWorldSearchParams {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    category: Option<u64>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_mw_limit")]
+    limit: usize,
+}
+
+fn default_mw_limit() -> usize {
+    24
+}
+
+#[derive(Deserialize)]
+struct MakerWorldLoginBody {
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct MakerWorldVerifyBody {
+    email: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct MakerWorldTokenBody {
+    token: String,
+    #[serde(default)]
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct MakerWorldPrintBody {
+    instance_id: u64,
+    title: String,
+    tray_id: u8,
+}
+
+#[derive(Deserialize)]
 struct SpotifyLoginParams {
     #[serde(default)]
     client_id: String,
@@ -406,6 +448,159 @@ async fn api_bambu_print(
     Json(serde_json::json!({ "ok": s.online, "message": msg }))
 }
 
+async fn api_makerworld_categories() -> Json<Vec<services::makerworld::MakerWorldCategory>> {
+    let cats = tokio::task::spawn_blocking(services::makerworld::fetch_categories)
+        .await
+        .unwrap_or_default();
+    Json(cats)
+}
+
+async fn api_makerworld_search(
+    Query(params): Query<MakerWorldSearchParams>,
+) -> Json<services::makerworld::MakerWorldSearchResult> {
+    let res = tokio::task::spawn_blocking(move || {
+        services::makerworld::search_models(&params.q, params.category, params.offset, params.limit)
+    })
+    .await
+    .unwrap_or_else(|_| services::makerworld::MakerWorldSearchResult {
+        total: 0,
+        items: Vec::new(),
+        status: "Search task failed".into(),
+    });
+    Json(res)
+}
+
+async fn api_makerworld_detail(Query(params): Query<DetailParams>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || services::makerworld::fetch_project_detail(&params.id))
+        .await
+    {
+        Ok(Ok(detail)) => (StatusCode::OK, Json(serde_json::json!(detail))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Task error: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_makerworld_auth_status() -> Json<services::makerworld::BambuCloudStatus> {
+    Json(services::makerworld::cloud_status())
+}
+
+async fn api_makerworld_auth_login(
+    Json(body): Json<MakerWorldLoginBody>,
+) -> Json<services::makerworld::LoginStepResult> {
+    let res = tokio::task::spawn_blocking(move || {
+        services::makerworld::login_start(&body.email, &body.password)
+    })
+    .await
+    .unwrap_or_else(|e| services::makerworld::LoginStepResult {
+        ok: false,
+        needs_code: false,
+        message: format!("Login task error: {e}"),
+    });
+    Json(res)
+}
+
+async fn api_makerworld_auth_verify(
+    Json(body): Json<MakerWorldVerifyBody>,
+) -> Json<services::makerworld::LoginStepResult> {
+    let res = tokio::task::spawn_blocking(move || {
+        services::makerworld::login_verify_code(&body.email, &body.code)
+    })
+    .await
+    .unwrap_or_else(|e| services::makerworld::LoginStepResult {
+        ok: false,
+        needs_code: true,
+        message: format!("Verify task error: {e}"),
+    });
+    Json(res)
+}
+
+async fn api_makerworld_auth_token(
+    Json(body): Json<MakerWorldTokenBody>,
+) -> Json<services::makerworld::LoginStepResult> {
+    let res = tokio::task::spawn_blocking(move || {
+        services::makerworld::save_manual_token(&body.token, &body.email)
+    })
+    .await
+    .unwrap_or_else(|e| services::makerworld::LoginStepResult {
+        ok: false,
+        needs_code: false,
+        message: format!("Token save error: {e}"),
+    });
+    Json(res)
+}
+
+async fn api_makerworld_auth_logout() -> Json<serde_json::Value> {
+    services::makerworld::clear_cloud_auth();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_makerworld_print(
+    State(st): State<AppState>,
+    Json(body): Json<MakerWorldPrintBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let instance_id = body.instance_id;
+    let dl_res =
+        tokio::task::spawn_blocking(move || services::makerworld::download_profile_3mf(instance_id))
+            .await;
+
+    let (path, has_gcode) = match dl_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => {
+            let status = if err.starts_with("AUTH_") {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return (status, Json(serde_json::json!({ "ok": false, "error": err })));
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": format!("Task error: {e}") })),
+            );
+        }
+    };
+
+    if !has_gcode {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "This profile does not contain pre-sliced G-code for direct printing (requires slicer)."
+            })),
+        );
+    }
+
+    let remote_name = format!("mw_{instance_id}.gcode.3mf");
+    match services::bambu::start_print_3mf(
+        &st.bambu_mqtt,
+        &st.bambu,
+        &path,
+        &remote_name,
+        &body.title,
+        body.tray_id,
+    )
+    .await
+    {
+        Ok(msg) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "message": msg })),
+        ),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
 async fn api_spotify_status() -> Json<services::spotify::SpotifyStatus> {
     let st = tokio::task::spawn_blocking(services::spotify::get_now_playing)
         .await
@@ -683,6 +878,15 @@ async fn main() {
         .route("/api/printables/search", get(api_printables_search))
         .route("/api/printables/detail", get(api_printables_detail))
         .route("/api/printables/stl", get(api_printables_stl))
+        .route("/api/makerworld/categories", get(api_makerworld_categories))
+        .route("/api/makerworld/search", get(api_makerworld_search))
+        .route("/api/makerworld/detail", get(api_makerworld_detail))
+        .route("/api/makerworld/auth/status", get(api_makerworld_auth_status))
+        .route("/api/makerworld/auth/login", post(api_makerworld_auth_login))
+        .route("/api/makerworld/auth/verify", post(api_makerworld_auth_verify))
+        .route("/api/makerworld/auth/token", post(api_makerworld_auth_token))
+        .route("/api/makerworld/auth/logout", post(api_makerworld_auth_logout))
+        .route("/api/makerworld/print", post(api_makerworld_print))
         .route("/api/bambu/status", get(api_bambu_status))
         .route("/api/bambu/discover", post(api_bambu_discover))
         .route("/api/bambu/connect", post(api_bambu_connect))

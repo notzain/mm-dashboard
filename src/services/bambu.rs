@@ -621,6 +621,119 @@ pub async fn send_command(
     Ok(summary)
 }
 
+/// Uploads a `.gcode.3mf` file to the printer via FTPS (port 990) and starts the print via MQTT `project_file`.
+pub async fn start_print_3mf(
+    mqtt_client: &Arc<RwLock<Option<BambuMqttClient>>>,
+    state: &Arc<RwLock<BambuState>>,
+    local_path: &std::path::Path,
+    remote_name: &str,
+    title: &str,
+    tray_id: u8,
+) -> Result<String, String> {
+    let session = mqtt_client
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| "Printer is not connected.".to_string())?;
+
+    let (ip, online) = {
+        let s = state.read().await;
+        (s.ip.clone(), s.online)
+    };
+    if !online || ip.is_empty() {
+        return Err("Printer is offline.".to_string());
+    }
+
+    let access_code = std::env::var("MM_BAMBU_ACCESS_CODE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| load_saved_auth().map(|a| a.access_code))
+        .ok_or_else(|| "Missing printer access code — reconnect printer first.".to_string())?;
+
+    let local_owned = local_path.to_path_buf();
+    let remote_owned = remote_name.to_string();
+    let ip_owned = ip.clone();
+    tokio::task::spawn_blocking(move || upload_ftps(&ip_owned, &access_code, &local_owned, &remote_owned))
+        .await
+        .map_err(|e| format!("Upload task error: {e}"))??;
+
+    let use_ams = tray_id < 4;
+    let payload = serde_json::json!({
+        "print": {
+            "sequence_id": "0",
+            "command": "project_file",
+            "param": "Metadata/plate_1.gcode",
+            "subtask_name": title,
+            "url": format!("ftp:///{remote_name}"),
+            "timelapse": false,
+            "bed_type": "auto",
+            "bed_leveling": true,
+            "flow_cali": true,
+            "vibration_cali": true,
+            "layer_inspect": false,
+            "use_ams": use_ams,
+            "ams_mapping": [tray_id]
+        }
+    })
+    .to_string();
+
+    let topic = format!("device/{}/request", session.serial);
+    session
+        .client
+        .publish(topic, QoS::AtMostOnce, false, payload)
+        .await
+        .map_err(|e| format!("MQTT publish failed: {e}"))?;
+
+    let msg = format!("Started {title} on Slot {}", tray_id + 1);
+    state.write().await.message = msg.clone();
+    Ok(msg)
+}
+
+fn upload_ftps(
+    ip: &str,
+    access_code: &str,
+    local_path: &std::path::Path,
+    remote_name: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--ftp-ssl",
+            "--insecure",
+            "--connect-timeout",
+            "8",
+            "--config",
+            "-",
+            "-T",
+        ])
+        .arg(local_path)
+        .arg(format!("ftps://{ip}:990/{remote_name}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to invoke curl for FTPS upload: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let cfg = format!("user = \"bblp:{access_code}\"\n");
+        let _ = stdin.write_all(cfg.as_bytes());
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("FTPS upload failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("FTPS upload failed: {err}"));
+    }
+    Ok(())
+}
+
 async fn apply_report_json(state: &Arc<RwLock<BambuState>>, json: &serde_json::Value) {
     let Some(print) = json.get("print") else {
         return;

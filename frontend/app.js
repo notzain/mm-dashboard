@@ -272,11 +272,19 @@ async function loadBambuStatus() {
     const bText = liveData.bambu.online
       ? (liveData.bambu.gcode_state === "RUNNING" ? `Printing ${liveData.bambu.progress_pct}%` : `Online (${liveData.bambu.gcode_state})`)
       : "Offline";
-    const bPill = document.getElementById("bambu-status");
-    if (bPill) bPill.textContent = bText;
-    const bPillName = document.getElementById("bambu-pill-name");
-    if (bPillName && liveData.bambu && liveData.bambu.model) {
-      bPillName.textContent = liveData.bambu.model.replace(/^Bambu Lab\s+/i, "Bambu ");
+    const bBadge = document.getElementById("bambu-status-badge");
+    if (bBadge) {
+      const shortModel = (liveData.bambu.model || "Printer").replace(/^Bambu Lab\s+/i, "");
+      if (!liveData.bambu.online) {
+        bBadge.className = "fit-badge warn";
+        bBadge.textContent = "● Offline";
+      } else if (liveData.bambu.gcode_state === "RUNNING") {
+        bBadge.className = "fit-badge ok";
+        bBadge.textContent = `● ${shortModel} · ${liveData.bambu.progress_pct}%`;
+      } else {
+        bBadge.className = "fit-badge ok";
+        bBadge.textContent = `● ${shortModel}`;
+      }
     }
     renderBambuModal();
     refreshWidgetsOfType("bambu");
@@ -817,13 +825,19 @@ window.addEventListener("mousemove", wakeCornerButton);
 window.addEventListener("touchstart", wakeCornerButton);
 
 // --- Navigation & Modals ---
-let printablesLoaded = false;
+let modelSource = localStorage.getItem("mm_model_source") || "makerworld";
+let mwCategoryId = 0;
+let mwCategoriesLoaded = false;
+let mwCategories = [];
+let mwNeedsVerifyCode = false;
+let modelsLoaded = false;
+
 function showScreen(name) {
   document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
   document.getElementById(`screen-${name}`).classList.add("active");
-  if (name === "printables" && !printablesLoaded) {
-    printablesLoaded = true;
-    searchPrintables();
+  if (name === "printables" && !modelsLoaded) {
+    modelsLoaded = true;
+    initModelsBrowser();
   }
 }
 function openModal(id) {
@@ -957,20 +971,92 @@ function createModelCard(item) {
   const card = document.createElement("div");
   card.className = "model-card";
   card.onclick = () => openProjectDetail(item.id);
+  const thumb = item.cover_url || item.thumbnail_url || "";
+  const statsText = item.stats || `♥ ${item.likes || 0} · ↓ ${item.downloads || 0}`;
   card.innerHTML = `
     <div class="model-thumb">
-      <img src="${item.cover_url}" alt="" decoding="async" referrerpolicy="no-referrer" />
+      <img src="${thumb}" alt="" decoding="async" referrerpolicy="no-referrer" />
     </div>
     <div class="model-body">
       <div class="model-title">${escapeHtml(item.title)}</div>
       <div class="muted" style="font-size:12px">by ${escapeHtml(item.author)}</div>
       <div class="model-foot">
-        <span class="muted">${escapeHtml(item.stats)}</span>
+        <span class="muted">${escapeHtml(statsText)}</span>
         <span class="link-accent">View Details →</span>
       </div>
     </div>
   `;
   return card;
+}
+
+async function initModelsBrowser() {
+  refreshBambuCloudStatus();
+  if (!mwCategoriesLoaded) {
+    mwCategoriesLoaded = true;
+    try {
+      const res = await fetch("/api/makerworld/categories");
+      mwCategories = await res.json();
+    } catch (e) {
+      mwCategories = [];
+    }
+  }
+  setModelSource(modelSource, true);
+}
+
+function setModelSource(src, forceSearch = false) {
+  const changed = modelSource !== src;
+  modelSource = src;
+  localStorage.setItem("mm_model_source", src);
+  const tabMw = document.getElementById("tab-makerworld");
+  const tabPr = document.getElementById("tab-printables");
+  if (tabMw) tabMw.classList.toggle("active", src === "makerworld");
+  if (tabPr) tabPr.classList.toggle("active", src === "printables");
+
+  const input = document.getElementById("search-input");
+  if (input) {
+    input.placeholder = src === "makerworld"
+      ? "Search MakerWorld models..."
+      : "Search Printables models (e.g. Pi 5 case, Gridfinity, Polestar)...";
+  }
+  const authPill = document.getElementById("mw-auth-pill");
+  if (authPill) authPill.style.display = src === "makerworld" ? "inline-flex" : "none";
+
+  renderSourceChips();
+  if (changed || forceSearch) {
+    searchModels();
+  }
+}
+
+function renderSourceChips() {
+  const wrap = document.getElementById("model-chips");
+  if (!wrap) return;
+  if (modelSource === "makerworld") {
+    const cats = [{ id: 0, name: "Trending" }, ...mwCategories];
+    wrap.innerHTML = cats.map((c) => `
+      <button type="button" class="chip ${mwCategoryId === c.id ? "active" : ""}" onclick="selectMakerWorldCategory(${c.id})">${escapeHtml(c.name)}</button>
+    `).join("");
+  } else {
+    const quick = [
+      { label: "Trending", q: "" },
+      { label: "Raspberry Pi", q: "Raspberry Pi" },
+      { label: "Gridfinity", q: "Gridfinity" },
+      { label: "Polestar", q: "Polestar" },
+      { label: "Bambu A1", q: "Bambu A1" },
+    ];
+    wrap.innerHTML = quick.map((c) => `
+      <button type="button" class="chip" onclick="quickSearch('${c.q}')">${escapeHtml(c.label)}</button>
+    `).join("");
+  }
+}
+
+function selectMakerWorldCategory(catId) {
+  mwCategoryId = catId;
+  renderSourceChips();
+  searchModels();
+}
+
+function searchModels() {
+  return searchPrintables();
 }
 
 async function searchPrintables() {
@@ -991,7 +1077,8 @@ async function searchPrintables() {
   initMasonryColumns(grid);
   if (grid.parentElement) grid.parentElement.scrollTop = 0;
   if (sentinel) sentinel.style.display = "none";
-  document.getElementById("search-status").textContent = "Searching Printables...";
+  document.getElementById("search-status").textContent =
+    modelSource === "makerworld" ? "Searching MakerWorld..." : "Searching Printables...";
 
   ensurePrintablesObserver();
   await loadNextPrintablesBatch();
@@ -1008,9 +1095,14 @@ async function loadNextPrintablesBatch() {
     sentinel.textContent = "Loading more models...";
   }
 
-  let url = `/api/printables/search?q=${encodeURIComponent(printablesQuery)}&offset=${printablesOffset}`;
-  if (!printablesQuery && printablesCursor) {
-    url += `&cursor=${encodeURIComponent(printablesCursor)}`;
+  let url;
+  if (modelSource === "makerworld") {
+    url = `/api/makerworld/search?q=${encodeURIComponent(printablesQuery)}&category=${mwCategoryId}&offset=${printablesOffset}&limit=24`;
+  } else {
+    url = `/api/printables/search?q=${encodeURIComponent(printablesQuery)}&offset=${printablesOffset}`;
+    if (!printablesQuery && printablesCursor) {
+      url += `&cursor=${encodeURIComponent(printablesCursor)}`;
+    }
   }
 
   try {
@@ -1027,10 +1119,16 @@ async function loadNextPrintablesBatch() {
 
     printablesLoadedCount += items.length;
     printablesOffset += items.length;
-    printablesCursor = data.next_cursor || null;
-    printablesHasMore = Boolean(data.has_more);
-    if (typeof data.total_count === "number") {
-      printablesTotalCount = data.total_count;
+    if (modelSource === "makerworld") {
+      const total = typeof data.total === "number" ? data.total : 0;
+      printablesTotalCount = total;
+      printablesHasMore = printablesLoadedCount < total && items.length > 0;
+    } else {
+      printablesCursor = data.next_cursor || null;
+      printablesHasMore = Boolean(data.has_more);
+      if (typeof data.total_count === "number") {
+        printablesTotalCount = data.total_count;
+      }
     }
 
     printablesLoading = false;
@@ -1051,27 +1149,39 @@ async function loadNextPrintablesBatch() {
   }
 }
 
+let selectedMakerWorldProfile = null;
+
 async function openProjectDetail(id) {
   showScreen("detail");
+  selectedMakerWorldProfile = null;
   document.getElementById("detail-title").textContent = "Loading project...";
   document.getElementById("detail-author").textContent = "";
   document.getElementById("detail-stats").textContent = "";
-  document.getElementById("detail-description").textContent = "Fetching details from Printables...";
+  document.getElementById("detail-description").textContent = "Fetching project details...";
   document.getElementById("detail-stls").innerHTML = "";
   document.getElementById("detail-thumbs").innerHTML = "";
   document.getElementById("detail-main-img").src = "";
 
+  const isMW = modelSource === "makerworld";
+  const filesLabel = document.getElementById("detail-files-label");
+  if (filesLabel) filesLabel.textContent = isMW ? "PRINT PROFILES" : "INCLUDED FILES";
+
   try {
-    const res = await fetch(`/api/printables/detail?id=${encodeURIComponent(id)}`);
+    const endpoint = isMW
+      ? `/api/makerworld/detail?id=${encodeURIComponent(id)}`
+      : `/api/printables/detail?id=${encodeURIComponent(id)}`;
+    const res = await fetch(endpoint);
     const d = await res.json();
+    if (d.error) throw new Error(d.error);
+
     document.getElementById("detail-title").textContent = d.title;
     document.getElementById("detail-author").textContent = `by ${d.author} · Model #${d.id}`;
-    document.getElementById("detail-stats").textContent = d.stats;
+    document.getElementById("detail-stats").textContent = d.stats || `♥ ${d.likes || 0} · ↓ ${d.downloads || 0}`;
     document.getElementById("detail-description").textContent = d.description || "No description.";
 
     const mainImg = document.getElementById("detail-main-img");
     const thumbs = document.getElementById("detail-thumbs");
-    if (d.image_urls.length > 0) {
+    if (Array.isArray(d.image_urls) && d.image_urls.length > 0) {
       mainImg.src = d.image_urls[0];
       d.image_urls.forEach((url, idx) => {
         const div = document.createElement("div");
@@ -1086,22 +1196,54 @@ async function openProjectDetail(id) {
       });
     }
 
-    const stlsEl = document.getElementById("detail-stls");
-    for (const s of d.stls) {
-      const row = document.createElement("div");
-      row.className = "stl-row";
-      row.innerHTML = `
-        <div class="stl-info">
-          <span class="stl-name">• ${escapeHtml(s.name)}</span>
-          <span class="muted">${escapeHtml(s.size_label)}</span>
-        </div>
-        <button class="btn-view-3d">View 3D</button>
-      `;
-      row.querySelector(".btn-view-3d").onclick = () => loadStlPreview(d.id, s.id, s.name);
-      stlsEl.appendChild(row);
+    const listEl = document.getElementById("detail-stls");
+    if (isMW) {
+      const profiles = Array.isArray(d.profiles) ? d.profiles : [];
+      if (profiles.length === 0) {
+        listEl.innerHTML = `<div class="muted" style="font-size:12px">No print profiles available.</div>`;
+      } else {
+        selectedMakerWorldProfile = profiles.find((p) => p.a1_mini_ready) || profiles[0];
+        profiles.forEach((p) => {
+          const row = document.createElement("div");
+          row.className = "mw-profile-row" + (selectedMakerWorldProfile && selectedMakerWorldProfile.id === p.id ? " selected" : "");
+          const dots = (p.filaments || []).map((f) => `<span class="mw-color-dot" style="background:${escapeHtml(f.color)}" title="${escapeHtml(f.material)}"></span>`).join("");
+          row.innerHTML = `
+            <div class="mw-profile-top">
+              <span class="mw-profile-title">${escapeHtml(p.title)}</span>
+              <span class="fit-badge ${p.a1_mini_ready ? "ok" : "warn"}">${p.a1_mini_ready ? "A1 mini ✓" : "Other Printer"}</span>
+            </div>
+            <div class="mw-profile-meta">
+              <span>⏱ ${escapeHtml(p.time_label)}</span>
+              <span>⚖ ${p.weight_g ? `${p.weight_g.toFixed(1)} g` : "—"}</span>
+              ${p.need_ams ? `<span>AMS</span>` : ""}
+              <span class="mw-color-dots">${dots}</span>
+            </div>
+          `;
+          row.onclick = () => {
+            selectedMakerWorldProfile = p;
+            listEl.querySelectorAll(".mw-profile-row").forEach((el) => el.classList.remove("selected"));
+            row.classList.add("selected");
+          };
+          listEl.appendChild(row);
+        });
+      }
+      document.getElementById("btn-queue-print").onclick = () => openPrintModal(d.id, d.title, "makerworld", selectedMakerWorldProfile);
+    } else {
+      for (const s of d.stls || []) {
+        const row = document.createElement("div");
+        row.className = "stl-row";
+        row.innerHTML = `
+          <div class="stl-info">
+            <span class="stl-name">• ${escapeHtml(s.name)}</span>
+            <span class="muted">${escapeHtml(s.size_label)}</span>
+          </div>
+          <button class="btn-view-3d">View 3D</button>
+        `;
+        row.querySelector(".btn-view-3d").onclick = () => loadStlPreview(d.id, s.id, s.name);
+        listEl.appendChild(row);
+      }
+      document.getElementById("btn-queue-print").onclick = () => openPrintModal(d.id, d.title, "printables", null);
     }
-
-    document.getElementById("btn-queue-print").onclick = () => openPrintModal(d.id, d.title);
   } catch (e) {
     document.getElementById("detail-title").textContent = "Failed to load project";
   }
@@ -1340,9 +1482,17 @@ async function connectBambu() {
   }
 }
 
-function openPrintModal(printId, title) {
-  pendingPrint = { id: printId, title };
-  document.getElementById("print-modal-title").textContent = title;
+function openPrintModal(printId, title, source = "printables", profile = null) {
+  pendingPrint = { id: printId, title, source, profile };
+  document.getElementById("print-modal-title").textContent = profile ? `${title} (${profile.title})` : title;
+  const metaEl = document.getElementById("print-modal-meta");
+  if (metaEl) {
+    metaEl.textContent = profile
+      ? `Est. ${profile.time_label}${profile.weight_g ? ` · ${profile.weight_g.toFixed(1)} g` : ""}`
+      : "";
+  }
+  const fbEl = document.getElementById("print-modal-feedback");
+  if (fbEl) fbEl.textContent = "";
   const list = document.getElementById("print-slot-list");
   list.innerHTML = "";
   const trays = (liveData.bambu && liveData.bambu.trays && liveData.bambu.trays.length)
@@ -1379,6 +1529,47 @@ function openPrintModal(printId, title) {
 }
 
 async function confirmBambuPrint() {
+  const fbEl = document.getElementById("print-modal-feedback");
+  const btn = document.getElementById("btn-confirm-print");
+  if (pendingPrint.source === "makerworld") {
+    if (!pendingPrint.profile || !pendingPrint.profile.id) {
+      if (fbEl) fbEl.textContent = "Select a print profile first.";
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (fbEl) fbEl.textContent = "Downloading profile and sending to printer...";
+    try {
+      const res = await fetch("/api/makerworld/print", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instance_id: pendingPrint.profile.id,
+          title: pendingPrint.title,
+          tray_id: selectedTrayId,
+        }),
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        closeModal("modal-print");
+        openBambuCloudModal();
+        return;
+      }
+      if (!data.ok) {
+        if (fbEl) fbEl.textContent = data.error || "Failed to start print.";
+        return;
+      }
+      const bPill = document.getElementById("bambu-status");
+      if (bPill) bPill.textContent = data.message;
+      closeModal("modal-print");
+      showDashboardToast({ kind: "ok", title: "Print Started", message: data.message, autoDismissMs: 12000 });
+    } catch (e) {
+      if (fbEl) fbEl.textContent = "Request failed.";
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
+
   const res = await fetch("/api/bambu/print", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1388,6 +1579,119 @@ async function confirmBambuPrint() {
   const bPill = document.getElementById("bambu-status");
   if (bPill) bPill.textContent = data.message;
   closeModal("modal-print");
+}
+
+// --- Bambu Cloud Auth (for MakerWorld) ---
+async function refreshBambuCloudStatus() {
+  try {
+    const res = await fetch("/api/makerworld/auth/status");
+    const st = await res.json();
+    const pill = document.getElementById("mw-auth-pill");
+    const badge = document.getElementById("mw-cloud-badge");
+    const sub = document.getElementById("mw-cloud-sub");
+    const loginBox = document.getElementById("mw-cloud-login-box");
+    const signedBox = document.getElementById("mw-cloud-signedin-box");
+
+    if (pill) {
+      pill.classList.toggle("signed-in", Boolean(st.signed_in));
+      pill.textContent = st.signed_in ? `● ${st.email || "Bambu Cloud"}` : "Sign in (Bambu)";
+    }
+    if (badge) {
+      badge.className = `fit-badge ${st.signed_in ? "ok" : "warn"}`;
+      badge.textContent = st.signed_in ? "● Signed in" : "● Signed out";
+    }
+    if (sub) {
+      sub.textContent = st.signed_in
+        ? `Signed in as ${st.email || "Bambu User"}`
+        : "Sign in to download MakerWorld print profiles";
+    }
+    if (loginBox) loginBox.style.display = st.signed_in ? "none" : "flex";
+    if (signedBox) signedBox.style.display = st.signed_in ? "flex" : "none";
+  } catch (e) {}
+}
+
+function openBambuCloudModal() {
+  mwNeedsVerifyCode = false;
+  const codeInput = document.getElementById("mw-cloud-code");
+  const btn = document.getElementById("mw-cloud-submit-btn");
+  const msg = document.getElementById("mw-cloud-msg");
+  if (codeInput) {
+    codeInput.style.display = "none";
+    codeInput.value = "";
+  }
+  if (btn) btn.textContent = "Sign In";
+  if (msg) msg.textContent = "";
+  refreshBambuCloudStatus();
+  openModal("modal-bambu-cloud");
+}
+
+async function submitBambuCloudLogin() {
+  const email = document.getElementById("mw-cloud-email").value.trim();
+  const password = document.getElementById("mw-cloud-pass").value;
+  const code = document.getElementById("mw-cloud-code").value.trim();
+  const msg = document.getElementById("mw-cloud-msg");
+  const btn = document.getElementById("mw-cloud-submit-btn");
+
+  if (!email) {
+    msg.textContent = "Enter your Bambu Lab email.";
+    return;
+  }
+  btn.disabled = true;
+  try {
+    let data;
+    if (mwNeedsVerifyCode) {
+      msg.textContent = "Verifying code...";
+      const res = await fetch("/api/makerworld/auth/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, code }),
+      });
+      data = await res.json();
+    } else {
+      msg.textContent = "Signing in...";
+      const res = await fetch("/api/makerworld/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      data = await res.json();
+    }
+    msg.textContent = data.message || "";
+    if (data.needs_code) {
+      mwNeedsVerifyCode = true;
+      document.getElementById("mw-cloud-code").style.display = "block";
+      btn.textContent = "Verify Code";
+    } else if (data.ok) {
+      await refreshBambuCloudStatus();
+      closeModal("modal-bambu-cloud");
+    }
+  } catch (e) {
+    msg.textContent = "Login request failed.";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveBambuCloudToken() {
+  const token = document.getElementById("mw-cloud-token").value.trim();
+  const email = document.getElementById("mw-cloud-email").value.trim();
+  const msg = document.getElementById("mw-cloud-msg");
+  const res = await fetch("/api/makerworld/auth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, email }),
+  });
+  const data = await res.json();
+  msg.textContent = data.message || "";
+  if (data.ok) {
+    await refreshBambuCloudStatus();
+    closeModal("modal-bambu-cloud");
+  }
+}
+
+async function logoutBambuCloud() {
+  await fetch("/api/makerworld/auth/logout", { method: "POST" });
+  await refreshBambuCloudStatus();
 }
 
 // --- Polestar Helpers ---
