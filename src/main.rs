@@ -3,20 +3,31 @@ mod services;
 use axum::{
     extract::{Query, State},
     http::{header, StatusCode},
-    response::{IntoResponse, Redirect},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Redirect,
+    },
     routing::{get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use std::{convert::Infallible, sync::Arc};
+use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt as _};
 use tower_http::services::ServeDir;
+
+#[derive(Clone)]
+struct SseMessage {
+    event: &'static str,
+    data: String,
+}
 
 #[derive(Clone)]
 struct AppState {
     bambu: Arc<RwLock<services::bambu::BambuState>>,
     bambu_mqtt: Arc<RwLock<Option<services::bambu::BambuMqttClient>>>,
     mqtt_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    events_tx: broadcast::Sender<SseMessage>,
 }
 
 #[derive(Deserialize)]
@@ -221,11 +232,48 @@ struct SearchResponse {
     has_more: bool,
 }
 
-async fn api_weather() -> Json<services::weather::WeatherData> {
-    let data = tokio::task::spawn_blocking(|| services::weather::fetch_weather(59.3293, 18.0686))
+#[derive(Deserialize)]
+struct WeatherQuery {
+    lat: Option<f64>,
+    lon: Option<f64>,
+    city: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LocationSearchQuery {
+    q: String,
+}
+
+#[derive(Serialize)]
+struct LocationSearchResponse {
+    results: Vec<services::weather::LocationResult>,
+}
+
+async fn api_weather(Query(q): Query<WeatherQuery>) -> Json<services::weather::WeatherData> {
+    let (def_city, def_lat, def_lon) = services::weather::default_location();
+    let (lat, lon, city) = match (q.lat, q.lon) {
+        (Some(la), Some(lo)) => (
+            la,
+            lo,
+            q.city
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| def_city.clone()),
+        ),
+        _ => (def_lat, def_lon, def_city),
+    };
+    let city_clone = city.clone();
+    let data = tokio::task::spawn_blocking(move || services::weather::fetch_weather(lat, lon, &city_clone))
         .await
-        .unwrap_or_else(|_| services::weather::fallback_weather());
+        .unwrap_or_else(|_| services::weather::fallback_weather(&city));
     Json(data)
+}
+
+async fn api_location_search(Query(q): Query<LocationSearchQuery>) -> Json<LocationSearchResponse> {
+    let query = q.q;
+    let results = tokio::task::spawn_blocking(move || services::weather::search_locations(&query))
+        .await
+        .unwrap_or_default();
+    Json(LocationSearchResponse { results })
 }
 
 async fn api_pihole() -> Json<services::pihole::PiholeStats> {
@@ -829,6 +877,101 @@ async fn api_spotify_like(axum::Json(body): axum::Json<SpotifyLikeBody>) -> Json
     spotify_ok_res(move || services::spotify::set_track_saved(&body.track_id, body.saved)).await
 }
 
+async fn api_events(
+    State(st): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = st.events_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|res| match res {
+        Ok(msg) => Some(Ok(Event::default().event(msg.event).data(msg.data))),
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn spawn_sse_broadcaster(st: AppState) {
+    tokio::spawn(async move {
+        let mut last_bambu = String::new();
+        let mut last_spotify = String::new();
+        let mut last_pihole = String::new();
+        let mut last_polestar = String::new();
+        let mut tick: u64 = 0;
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if st.events_tx.receiver_count() == 0 {
+                continue;
+            }
+
+            // Bambu MQTT state (every 2s, zero external network cost)
+            {
+                let b = st.bambu.read().await;
+                if let Ok(json) = serde_json::to_string(&*b) {
+                    if json != last_bambu {
+                        last_bambu = json.clone();
+                        let _ = st.events_tx.send(SseMessage {
+                            event: "bambu",
+                            data: json,
+                        });
+                    }
+                }
+            }
+
+            // Spotify status (every 2s)
+            if let Ok(sp) = tokio::task::spawn_blocking(services::spotify::get_now_playing).await {
+                if let Ok(json) = serde_json::to_string(&sp) {
+                    if json != last_spotify {
+                        last_spotify = json.clone();
+                        let _ = st.events_tx.send(SseMessage {
+                            event: "spotify",
+                            data: json,
+                        });
+                    }
+                }
+            }
+
+            // Pi-hole stats (every 16s)
+            if tick % 8 == 0 {
+                if let Ok(ph) = tokio::task::spawn_blocking(|| {
+                    let url = std::env::var("MM_PIHOLE_URL").ok();
+                    services::pihole::fetch_pihole_stats(url.as_deref())
+                })
+                .await
+                {
+                    if let Ok(json) = serde_json::to_string(&ph) {
+                        if json != last_pihole {
+                            last_pihole = json.clone();
+                            let _ = st.events_tx.send(SseMessage {
+                                event: "pihole",
+                                data: json,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Polestar status (every 30s)
+            if tick % 15 == 0 {
+                if let Ok(mut ps) =
+                    tokio::task::spawn_blocking(|| services::polestar::get_status(false)).await
+                {
+                    services::polestar::enrich_with_location(&mut ps).await;
+                    if let Ok(json) = serde_json::to_string(&ps) {
+                        if json != last_polestar {
+                            last_polestar = json.clone();
+                            let _ = st.events_tx.send(SseMessage {
+                                event: "polestar",
+                                data: json,
+                            });
+                        }
+                    }
+                }
+            }
+
+            tick = tick.wrapping_add(1);
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() {
     let bambu_state = Arc::new(RwLock::new(services::bambu::BambuState::default()));
@@ -860,14 +1003,19 @@ async fn main() {
         *mqtt_task.lock().await = Some(handle);
     }
 
+    let (events_tx, _) = broadcast::channel(64);
     let state = AppState {
         bambu: bambu_state,
         bambu_mqtt,
         mqtt_task,
+        events_tx,
     };
+    spawn_sse_broadcaster(state.clone());
 
     let app = Router::new()
+        .route("/api/events", get(api_events))
         .route("/api/weather", get(api_weather))
+        .route("/api/location/search", get(api_location_search))
         .route("/api/pihole", get(api_pihole))
         .route("/api/wifi-qr", get(api_wifi_qr))
         .route("/api/polestar/image", get(api_polestar_image))

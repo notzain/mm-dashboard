@@ -149,28 +149,28 @@ button {
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(circle at 24% 28%, color-mix(in srgb, var(--accent) 42%, transparent), transparent 46%),
-    radial-gradient(circle at 76% 72%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 50%);
-  filter: blur(70px);
+    radial-gradient(circle at 24% 28%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 48%),
+    radial-gradient(circle at 76% 72%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 52%);
+  filter: blur(80px);
   will-change: transform, opacity;
   animation: theme-glow-drift 36s ease-in-out infinite alternate;
 }
 @keyframes theme-glow-drift {
   0% {
     transform: translate3d(-4%, -3%, 0) scale(1);
-    opacity: 0.12;
+    opacity: 0.05;
   }
   50% {
     transform: translate3d(5%, 3%, 0) scale(1.08);
-    opacity: 0.24;
+    opacity: 0.09;
   }
   100% {
     transform: translate3d(-2%, 5%, 0) scale(0.96);
-    opacity: 0.14;
+    opacity: 0.06;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #screen-home::before { animation: none; opacity: 0.16; }
+  #screen-home::before { animation: none; opacity: 0.07; }
 }
 
 /* Ambient Weather Backdrop */
@@ -178,7 +178,7 @@ button {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0.28;
+  opacity: 0.16;
   overflow: hidden;
   transition: background 0.6s ease;
   z-index: 0;
@@ -289,8 +289,8 @@ button {
 .mesh-orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(78px);
-  opacity: 0.28;
+  filter: blur(96px);
+  opacity: 0.10;
   will-change: transform, opacity;
 }
 .mesh-orb.orb-a {
@@ -325,21 +325,21 @@ button {
   background-size: 28px 28px;
 }
 @keyframes orb-float-a {
-  0% { transform: translate(0, 0) scale(1); opacity: 0.20; }
-  35% { transform: translate(18vw, 10vh) scale(1.14); opacity: 0.34; }
-  70% { transform: translate(34vw, 22vh) scale(0.96); opacity: 0.26; }
-  100% { transform: translate(22vw, 34vh) scale(1.08); opacity: 0.16; }
+  0% { transform: translate(0, 0) scale(1); opacity: 0.06; }
+  35% { transform: translate(18vw, 10vh) scale(1.14); opacity: 0.11; }
+  70% { transform: translate(34vw, 22vh) scale(0.96); opacity: 0.08; }
+  100% { transform: translate(22vw, 34vh) scale(1.08); opacity: 0.05; }
 }
 @keyframes orb-float-b {
-  0% { transform: translate(0, 0) scale(1); opacity: 0.16; }
-  35% { transform: translate(-18vw, -12vh) scale(1.12); opacity: 0.28; }
-  70% { transform: translate(-32vw, -22vh) scale(0.96); opacity: 0.22; }
-  100% { transform: translate(-16vw, -30vh) scale(1.06); opacity: 0.14; }
+  0% { transform: translate(0, 0) scale(1); opacity: 0.05; }
+  35% { transform: translate(-18vw, -12vh) scale(1.12); opacity: 0.09; }
+  70% { transform: translate(-32vw, -22vh) scale(0.96); opacity: 0.07; }
+  100% { transform: translate(-16vw, -30vh) scale(1.06); opacity: 0.05; }
 }
 @keyframes orb-float-c {
-  0% { transform: translate(-12vw, 8vh) scale(0.95); opacity: 0.14; }
-  45% { transform: translate(10vw, -10vh) scale(1.15); opacity: 0.28; }
-  100% { transform: translate(-6vw, -18vh) scale(1.02); opacity: 0.16; }
+  0% { transform: translate(-12vw, 8vh) scale(0.95); opacity: 0.04; }
+  45% { transform: translate(10vw, -10vh) scale(1.15); opacity: 0.08; }
+  100% { transform: translate(-6vw, -18vh) scale(1.02); opacity: 0.05; }
 }
 @keyframes live-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -350,7 +350,7 @@ button {
   height: 7px;
   border-radius: 50%;
   background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+  box-shadow: 0 0 5px rgba(52, 211, 153, 0.35);
   animation: live-pulse 2.2s ease-in-out infinite;
   flex-shrink: 0;
 }
@@ -499,8 +499,43 @@ button {
   border: 1px solid var(--border);
 }
 .swatch.active { border: 2px solid var(--accent); transform: scale(1.1); }
-.polestar-foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
-.polestar-foot strong { font-size: 15px; }
+.polestar-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.polestar-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12px; }
+.polestar-foot strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.polestar-range { font-size: 12px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.polestar-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.polestar-loc-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  text-align: left;
+}
+.polestar-odo {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
 
 /* Dock */
 .dock {
@@ -803,7 +838,13 @@ button {
   gap: 14px;
 }
 .modal-card.wide { width: 460px; align-items: stretch; }
-.modal-head { display: flex; justify-content: space-between; align-items: center; }
+.modal-card.weather-wide { width: min(600px, 92vw); align-items: stretch; }
+.modal-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.weather-modal-head { align-items: flex-start; gap: 20px; }
+.weather-modal-title-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.weather-modal-title-group h3 { margin: 0; }
+#weather-modal-sub { font-size: 12px; }
+.weather-modal-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
 .qr-box { background: #fff; padding: 12px; border-radius: 14px; }
 .qr-box svg { display: block; width: 170px; height: 170px; }
 .cal-list { display: flex; flex-direction: column; gap: 10px; }
@@ -1248,12 +1289,12 @@ html[data-orientation="portrait"] .widget-grid {
 
 .widget-tile {
   container-type: size;
-  background: color-mix(in srgb, var(--card) 58%, transparent);
-  backdrop-filter: blur(22px) saturate(175%) brightness(1.06);
-  -webkit-backdrop-filter: blur(22px) saturate(175%) brightness(1.06);
-  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--card) 74%, transparent);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
     0 12px 28px -14px rgba(0, 0, 0, 0.45);
   border-radius: 18px;
   padding: clamp(10px, 5cqmin, 18px);
@@ -1270,12 +1311,12 @@ html[data-orientation="portrait"] .widget-grid {
               box-shadow 0.22s ease;
 }
 .widget-tile:hover {
-  background: color-mix(in srgb, var(--card-hover) 82%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--card-hover) 86%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
-    0 16px 34px -14px rgba(0, 0, 0, 0.55),
-    0 0 24px -10px color-mix(in srgb, var(--accent) 32%, transparent);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
+    0 14px 30px -14px rgba(0, 0, 0, 0.5),
+    0 0 18px -12px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .edit-toolbar.open ~ .widget-grid .widget-tile {
   border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--border));
@@ -2140,12 +2181,18 @@ html[data-orientation="portrait"] .widget-grid {
 }
 
 .weather-hourly-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(66px, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
   gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
 }
 
 .weather-hour-cell {
+  flex: 0 0 74px;
+  scroll-snap-align: start;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -2168,6 +2215,100 @@ html[data-orientation="portrait"] .widget-grid {
 .weather-hour-icon { font-size: 18px; line-height: 1.1; }
 .weather-hour-temp { font-size: 14px; font-weight: 700; }
 .weather-hour-pop { font-size: 11px; color: #7dd3fc; }
+
+.weather-daily-heading {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 14px 0 8px;
+}
+.weather-daily-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.weather-daily-row {
+  display: grid;
+  grid-template-columns: 74px 26px 1fr 44px 84px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.weather-daily-day { font-weight: 600; }
+.weather-daily-icon { font-size: 16px; text-align: center; }
+.weather-daily-desc {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.weather-daily-pop { font-size: 11px; color: #7dd3fc; text-align: right; }
+.weather-daily-temps {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.weather-daily-low { color: var(--muted); }
+.weather-daily-high { font-weight: 700; }
+
+.weather-location-drawer {
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.location-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.location-search-input {
+  flex: 1;
+  min-width: 180px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.location-search-input:focus { border-color: var(--accent); }
+.location-results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+.location-city-btn {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.location-city-btn:hover {
+  border-color: var(--accent);
+  background: var(--card-hover);
+}
+.location-city-name { font-size: 13px; font-weight: 600; }
+.location-city-meta { font-size: 11px; color: var(--muted); }
 
 /* Polestar Low Battery & Charge Complete Highlights */
 .charge-badge.low { background: #3b1219; color: #f87171; }

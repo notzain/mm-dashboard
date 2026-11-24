@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=37" />
+  <link rel="stylesheet" href="/styles.css?v=39" />
 </head>
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -29,6 +29,7 @@
           <span class="muted" style="font-size:12px">Click &amp; drag empty slots to place a widget</span>
         </div>
         <div class="edit-toolbar-actions">
+          <button id="btn-location" class="pill-btn" onclick="openLocationPicker()">📍 <span id="toolbar-city">Location</span></button>
           <button id="btn-rotate" class="pill-btn" onclick="toggleOrientation()">⟳ Landscape</button>
           <button id="btn-theme" class="pill-btn" onclick="cycleTheme()">
             <span class="accent-dot"></span>
@@ -62,7 +63,7 @@
           <div class="hero-pills">
             <span class="hero-pill">
               <span class="live-dot"></span>
-              <span id="hero-greeting">Good afternoon · Stockholm</span>
+              <span id="hero-greeting">Good afternoon</span>
             </span>
             <button class="hero-pill hero-pill-btn" onclick="openModal('modal-calendar')" title="Open Today's Calendar">
               <span>Next:</span>
@@ -642,20 +643,36 @@
 
     <!-- MODAL: Weather Hourly Outlook -->
     <div id="modal-weather" class="modal" onclick="closeModal('modal-weather')">
-      <div class="modal-card wide" onclick="event.stopPropagation()">
-        <div class="modal-head">
-          <div>
-            <div class="label">STOCKHOLM · MORNING OUTLOOK</div>
+      <div class="modal-card weather-wide" onclick="event.stopPropagation()">
+        <div class="modal-head weather-modal-head">
+          <div class="weather-modal-title-group">
+            <div id="weather-modal-eyebrow" class="label">HOURLY OUTLOOK</div>
             <h3 id="weather-modal-title">--°C</h3>
-            <div id="weather-modal-sub" class="muted" style="font-size:12px">Loading hourly forecast...</div>
+            <div id="weather-modal-sub" class="muted">Loading hourly forecast...</div>
           </div>
-          <div style="display:flex;gap:8px">
-            <button class="btn-secondary" onclick="loadWeather()">↻ Refresh</button>
+          <div class="weather-modal-actions">
+            <button class="btn-secondary" onclick="toggleLocationDrawer()">📍 Change City</button>
+            <button class="btn-secondary" onclick="loadWeather()" title="Refresh weather" aria-label="Refresh weather">↻</button>
             <button class="btn-secondary" onclick="closeModal('modal-weather')">Close</button>
           </div>
         </div>
+        <div id="weather-location-drawer" class="weather-location-drawer" style="display:none">
+          <div class="location-search-row">
+            <input
+              id="location-search-input"
+              class="location-search-input"
+              type="text"
+              placeholder="Search city (e.g. London, New York, Tokyo)..."
+              oninput="onLocationSearchInput(this.value)"
+            />
+            <button class="btn-secondary" onclick="useBrowserLocation()">⌖ Use Browser Location</button>
+          </div>
+          <div id="weather-location-results" class="location-results-grid"></div>
+        </div>
         <div id="weather-modal-banner" class="weather-summary-banner" style="display:none"></div>
         <div id="weather-hourly-strip" class="weather-hourly-strip"></div>
+        <div class="weather-daily-heading">NEXT 5 DAYS</div>
+        <div id="weather-daily-list" class="weather-daily-list"></div>
       </div>
     </div>
 
@@ -682,6 +699,6 @@
 
   <script src="/polestar_3d.js?v=27"></script>
   <script src="/stl_viewer.js?v=27"></script>
-  <script src="/app.js?v=27"></script>
+  <script src="/app.js?v=29"></script>
 </body>
 </html>

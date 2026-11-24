@@ -71,6 +71,37 @@ let liveData = {
   printQueueMsg: "Idle",
 };
 
+function getSavedLocation() {
+  try {
+    const raw = localStorage.getItem("mm_location");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.lat === "number" && typeof parsed.lon === "number") {
+      return parsed;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function currentCityName() {
+  const saved = getSavedLocation();
+  if (saved && saved.name) return saved.name;
+  if (liveData.weather && liveData.weather.location) return liveData.weather.location;
+  return "Local";
+}
+
+function syncLocationLabels() {
+  const city = currentCityName();
+  const toolbarCity = document.getElementById("toolbar-city");
+  if (toolbarCity) toolbarCity.textContent = city;
+  const greetEl = document.getElementById("hero-greeting");
+  if (greetEl) {
+    const h = new Date().getHours();
+    const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+    greetEl.textContent = `${part} · ${city}`;
+  }
+}
+
 function getIsoWeek(d) {
   const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   const dayNum = date.getUTCDay() || 7;
@@ -97,7 +128,7 @@ function updateClockData() {
   const greetEl = document.getElementById("hero-greeting");
   if (greetEl) {
     const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-    greetEl.textContent = `${part} · Stockholm`;
+    greetEl.textContent = `${part} · ${currentCityName()}`;
   }
   const weekEl = document.getElementById("hero-week");
   if (weekEl) weekEl.textContent = `${now.getFullYear()} · Week ${getIsoWeek(now)}`;
@@ -105,8 +136,11 @@ function updateClockData() {
 updateClockData();
 setInterval(updateClockData, 1000);
 
-function weatherIconSvg(kind) {
+function weatherIconSvg(kind, isDay = true) {
   if (kind === "clear") {
+    if (!isDay) {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.718 9.718 0 0118 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 003 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 009.002-5.998z"/></svg>`;
+    }
     return `<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z"/></svg>`;
   }
   if (kind === "rain" || kind === "storm") {
@@ -120,8 +154,13 @@ function weatherIconSvg(kind) {
 
 async function loadWeather() {
   try {
-    const res = await fetch("/api/weather");
+    const saved = getSavedLocation();
+    const qs = saved
+      ? `?lat=${encodeURIComponent(saved.lat)}&lon=${encodeURIComponent(saved.lon)}&city=${encodeURIComponent(saved.name || "")}`
+      : "";
+    const res = await fetch(`/api/weather${qs}`);
     liveData.weather = await res.json();
+    const city = currentCityName();
     document.getElementById("weather-backdrop").setAttribute("data-kind", liveData.weather.kind);
     const ht = document.getElementById("hero-weather-temp");
     const hd = document.getElementById("hero-weather-desc");
@@ -129,8 +168,9 @@ async function loadWeather() {
     const hi = document.getElementById("hero-weather-icon");
     if (ht) ht.textContent = liveData.weather.temp_c;
     if (hd) hd.textContent = liveData.weather.description;
-    if (hw) hw.textContent = `Wind ${liveData.weather.wind_kmh} · Stockholm`;
-    if (hi) hi.innerHTML = weatherIconSvg(liveData.weather.kind);
+    if (hw) hw.textContent = `Wind ${liveData.weather.wind_kmh} · ${city}`;
+    if (hi) hi.innerHTML = weatherIconSvg(liveData.weather.kind, liveData.weather.is_day !== false);
+    syncLocationLabels();
     refreshWidgetsOfType("weather");
     const weatherModal = document.getElementById("modal-weather");
     if (weatherModal && weatherModal.classList.contains("open")) {
@@ -139,9 +179,9 @@ async function loadWeather() {
   } catch (e) {}
 }
 
-function weatherEmoji(kind) {
+function weatherEmoji(kind, isDay = true) {
   switch (kind) {
-    case "clear": return "☀";
+    case "clear": return isDay ? "☀" : "🌙";
     case "rain": return "🌧";
     case "snow": return "❄";
     case "storm": return "⛈";
@@ -155,14 +195,126 @@ function openWeatherModal() {
   openModal("modal-weather");
 }
 
+function openLocationPicker() {
+  renderWeatherModal();
+  openModal("modal-weather");
+  toggleLocationDrawer(true);
+}
+
+function toggleLocationDrawer(forceOpen) {
+  const drawer = document.getElementById("weather-location-drawer");
+  if (!drawer) return;
+  const shouldOpen = typeof forceOpen === "boolean" ? forceOpen : drawer.style.display === "none";
+  drawer.style.display = shouldOpen ? "flex" : "none";
+  if (shouldOpen) {
+    const input = document.getElementById("location-search-input");
+    if (input) {
+      input.focus();
+      if (!input.value.trim()) {
+        const resEl = document.getElementById("weather-location-results");
+        if (resEl) {
+          resEl.innerHTML = `<div class="muted" style="font-size:12px">Type a city name to search, or use browser location.</div>`;
+        }
+      }
+    }
+  }
+}
+
+let locationSearchTimer = null;
+function onLocationSearchInput(val) {
+  clearTimeout(locationSearchTimer);
+  const q = (val || "").trim();
+  const resEl = document.getElementById("weather-location-results");
+  if (!q) {
+    if (resEl) resEl.innerHTML = `<div class="muted" style="font-size:12px">Type a city name to search, or use browser location.</div>`;
+    return;
+  }
+  if (resEl) resEl.innerHTML = `<div class="muted" style="font-size:12px">Searching...</div>`;
+  locationSearchTimer = setTimeout(() => searchLocationCities(q), 250);
+}
+
+async function searchLocationCities(q) {
+  const resEl = document.getElementById("weather-location-results");
+  if (!resEl) return;
+  try {
+    const res = await fetch(`/api/location/search?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    const results = Array.isArray(data.results) ? data.results : [];
+    if (!results.length) {
+      resEl.innerHTML = `<div class="muted" style="font-size:12px">No matching cities found.</div>`;
+      return;
+    }
+    resEl.innerHTML = results
+      .map((c) => {
+        const meta = [c.admin1, c.country].filter(Boolean).join(", ");
+        return `
+          <button class="location-city-btn" data-name="${escapeHtml(c.name)}" data-lat="${c.latitude}" data-lon="${c.longitude}" onclick="selectLocationFromEl(this)">
+            <span class="location-city-name">${escapeHtml(c.name)}</span>
+            <span class="location-city-meta">${escapeHtml(meta || `${c.latitude.toFixed(2)}, ${c.longitude.toFixed(2)}`)}</span>
+          </button>
+        `;
+      })
+      .join("");
+  } catch (e) {
+    resEl.innerHTML = `<div class="muted" style="font-size:12px">Failed to search cities.</div>`;
+  }
+}
+
+function selectLocationFromEl(btn) {
+  const name = btn.dataset.name || "Local";
+  const lat = Number(btn.dataset.lat);
+  const lon = Number(btn.dataset.lon);
+  selectLocation(name, lat, lon);
+}
+
+function selectLocation(name, lat, lon) {
+  localStorage.setItem("mm_location", JSON.stringify({ name, lat, lon }));
+  syncLocationLabels();
+  toggleLocationDrawer(false);
+  loadWeather();
+  if (typeof showToast === "function") {
+    showToast(`Location set to ${name}`, "success");
+  }
+}
+
+function useBrowserLocation() {
+  if (!navigator.geolocation) {
+    if (typeof showToast === "function") showToast("Browser geolocation unavailable", "error");
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const lat = Number(pos.coords.latitude.toFixed(4));
+      const lon = Number(pos.coords.longitude.toFixed(4));
+      selectLocation("Current Location", lat, lon);
+    },
+    () => {
+      if (typeof showToast === "function") showToast("Location permission denied", "error");
+    },
+    { timeout: 8000 }
+  );
+}
+
+function formatForecastDay(dateStr, index) {
+  if (index === 0) return "Today";
+  const parts = String(dateStr || "").split("-");
+  if (parts.length !== 3) return dateStr || "";
+  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(d.getTime())) return dateStr || "";
+  return d.toLocaleDateString("en-US", { weekday: "short" });
+}
+
 function renderWeatherModal() {
   const w = liveData.weather || {};
+  const eyebrow = document.getElementById("weather-modal-eyebrow");
   const title = document.getElementById("weather-modal-title");
   const sub = document.getElementById("weather-modal-sub");
   const banner = document.getElementById("weather-modal-banner");
   const strip = document.getElementById("weather-hourly-strip");
+  const dailyList = document.getElementById("weather-daily-list");
   if (!title || !sub || !banner || !strip) return;
 
+  if (eyebrow) eyebrow.textContent = `${currentCityName().toUpperCase()} · WEATHER OUTLOOK`;
   title.textContent = `${w.temp_c || "--°C"} · ${w.description || "Weather"}`;
   sub.textContent = `Wind ${w.wind_kmh || "-- km/h"} · Next ${(w.hourly || []).length || 0} hours`;
 
@@ -183,7 +335,7 @@ function renderWeatherModal() {
     banner.innerHTML = `${pills.join("")}<span class="muted">Min ${minT}°C · Max ${maxT}°C over next ${hourly.length}h</span>`;
 
     strip.innerHTML = hourly
-      .slice(0, 8)
+      .slice(0, 12)
       .map((h) => {
         const isRain = h.precip_prob >= 50 || h.kind === "rain" || h.kind === "storm";
         const isFrost = Number(h.temp_c) <= 2;
@@ -191,7 +343,7 @@ function renderWeatherModal() {
         return `
           <div class="weather-hour-cell ${cls}" title="${escapeHtml(h.description || "")}">
             <span class="weather-hour-time">${escapeHtml(h.time)}</span>
-            <span class="weather-hour-icon">${weatherEmoji(h.kind)}</span>
+            <span class="weather-hour-icon">${weatherEmoji(h.kind, h.is_day !== false)}</span>
             <span class="weather-hour-temp">${escapeHtml(String(h.temp_c))}°</span>
             <span class="weather-hour-pop">${escapeHtml(String(h.precip_prob))}%</span>
           </div>
@@ -203,13 +355,39 @@ function renderWeatherModal() {
     banner.innerHTML = pills.join("");
     strip.innerHTML = `<div class="muted" style="font-size:12px">Hourly forecast unavailable right now.</div>`;
   }
+
+  if (dailyList) {
+    const daily = Array.isArray(w.daily) ? w.daily : [];
+    if (daily.length > 0) {
+      dailyList.innerHTML = daily
+        .map((d, idx) => `
+          <div class="weather-daily-row">
+            <span class="weather-daily-day">${escapeHtml(formatForecastDay(d.date, idx))}</span>
+            <span class="weather-daily-icon">${weatherEmoji(d.kind, true)}</span>
+            <span class="weather-daily-desc">${escapeHtml(d.description || "")}</span>
+            <span class="weather-daily-pop">${escapeHtml(String(d.precip_prob))}%</span>
+            <span class="weather-daily-temps">
+              <span class="weather-daily-low">${escapeHtml(String(d.temp_min_c))}°</span>
+              <span class="weather-daily-high">${escapeHtml(String(d.temp_max_c))}°</span>
+            </span>
+          </div>
+        `)
+        .join("");
+    } else {
+      dailyList.innerHTML = `<div class="muted" style="font-size:12px">Multi-day forecast unavailable right now.</div>`;
+    }
+  }
+}
+
+function applyPiholeStatus(next) {
+  liveData.pihole = next;
+  refreshWidgetsOfType("pihole");
 }
 
 async function loadPihole() {
   try {
     const res = await fetch("/api/pihole");
-    liveData.pihole = await res.json();
-    refreshWidgetsOfType("pihole");
+    applyPiholeStatus(await res.json());
   } catch (e) {}
 }
 
@@ -244,50 +422,50 @@ function showDashboardToast({ kind, title, message, autoDismissMs = 0 }) {
   }
 }
 
+function applyBambuStatus(next) {
+  if (next && next.online) {
+    const prev = lastBambuOnlineState;
+    const activePrev = prev === "RUNNING" || prev === "PAUSE" || prev === "PREPARE";
+    if (activePrev && next.gcode_state === "FINISH") {
+      showDashboardToast({
+        kind: "ok",
+        title: "Bambu A1 Print Finished",
+        message: "Your print reached 100% and is ready to remove from the build plate.",
+        autoDismissMs: 30000,
+      });
+    } else if (prev !== null && prev !== "FAILED" && next.gcode_state === "FAILED") {
+      const codeText = next.print_error ? ` (error code ${next.print_error})` : "";
+      showDashboardToast({
+        kind: "err",
+        title: "Bambu A1 Print Error",
+        message: `Print stopped with state FAILED${codeText}. Check the printer before restarting.`,
+      });
+    }
+    lastBambuOnlineState = next.gcode_state;
+  }
+  liveData.bambu = next;
+  const bBadge = document.getElementById("bambu-status-badge");
+  if (bBadge) {
+    const shortModel = (liveData.bambu.model || "Printer").replace(/^Bambu Lab\s+/i, "");
+    if (!liveData.bambu.online) {
+      bBadge.className = "fit-badge warn";
+      bBadge.textContent = "● Offline";
+    } else if (liveData.bambu.gcode_state === "RUNNING") {
+      bBadge.className = "fit-badge ok";
+      bBadge.textContent = `● ${shortModel} · ${liveData.bambu.progress_pct}%`;
+    } else {
+      bBadge.className = "fit-badge ok";
+      bBadge.textContent = `● ${shortModel}`;
+    }
+  }
+  renderBambuModal();
+  refreshWidgetsOfType("bambu");
+}
+
 async function loadBambuStatus() {
   try {
     const res = await fetch("/api/bambu/status");
-    const next = await res.json();
-    if (next && next.online) {
-      const prev = lastBambuOnlineState;
-      const activePrev = prev === "RUNNING" || prev === "PAUSE" || prev === "PREPARE";
-      if (activePrev && next.gcode_state === "FINISH") {
-        showDashboardToast({
-          kind: "ok",
-          title: "Bambu A1 Print Finished",
-          message: "Your print reached 100% and is ready to remove from the build plate.",
-          autoDismissMs: 30000,
-        });
-      } else if (prev !== null && prev !== "FAILED" && next.gcode_state === "FAILED") {
-        const codeText = next.print_error ? ` (error code ${next.print_error})` : "";
-        showDashboardToast({
-          kind: "err",
-          title: "Bambu A1 Print Error",
-          message: `Print stopped with state FAILED${codeText}. Check the printer before restarting.`,
-        });
-      }
-      lastBambuOnlineState = next.gcode_state;
-    }
-    liveData.bambu = next;
-    const bText = liveData.bambu.online
-      ? (liveData.bambu.gcode_state === "RUNNING" ? `Printing ${liveData.bambu.progress_pct}%` : `Online (${liveData.bambu.gcode_state})`)
-      : "Offline";
-    const bBadge = document.getElementById("bambu-status-badge");
-    if (bBadge) {
-      const shortModel = (liveData.bambu.model || "Printer").replace(/^Bambu Lab\s+/i, "");
-      if (!liveData.bambu.online) {
-        bBadge.className = "fit-badge warn";
-        bBadge.textContent = "● Offline";
-      } else if (liveData.bambu.gcode_state === "RUNNING") {
-        bBadge.className = "fit-badge ok";
-        bBadge.textContent = `● ${shortModel} · ${liveData.bambu.progress_pct}%`;
-      } else {
-        bBadge.className = "fit-badge ok";
-        bBadge.textContent = `● ${shortModel}`;
-      }
-    }
-    renderBambuModal();
-    refreshWidgetsOfType("bambu");
+    applyBambuStatus(await res.json());
   } catch (e) {}
 }
 
@@ -303,20 +481,23 @@ function getSpotifyProgressMs() {
   return dur > 0 ? Math.min(dur, spotifyAnchorMs + elapsed) : spotifyAnchorMs + elapsed;
 }
 
+function applySpotifyStatus(next, rtt = 0) {
+  liveData.spotify = next;
+  if (!spotifyScrubbing) {
+    spotifyAnchorMs = (next.progress_ms || 0) + (next.playing ? Math.min(600, rtt * 0.5) : 0);
+    spotifyAnchorAt = performance.now();
+  }
+  syncSpotifyLikedState(next);
+  refreshWidgetsOfType("spotify");
+  syncDiscoScreen();
+}
+
 async function loadSpotifyStatus() {
   try {
     const t0 = performance.now();
     const res = await fetch("/api/spotify/status");
     const next = await res.json();
-    const rtt = performance.now() - t0;
-    liveData.spotify = next;
-    if (!spotifyScrubbing) {
-      spotifyAnchorMs = (next.progress_ms || 0) + (next.playing ? Math.min(600, rtt * 0.5) : 0);
-      spotifyAnchorAt = performance.now();
-    }
-    syncSpotifyLikedState(next);
-    refreshWidgetsOfType("spotify");
-    syncDiscoScreen();
+    applySpotifyStatus(next, performance.now() - t0);
   } catch (e) {}
 }
 
@@ -329,29 +510,32 @@ setInterval(() => {
 }, 200);
 
 let lastPolestarSig = "";
+function applyPolestarStatus(next) {
+  liveData.polestar = next;
+  renderPolestarModal();
+  const sig = JSON.stringify([
+    next.connected,
+    next.model,
+    next.battery_pct,
+    next.range_km,
+    next.charging_status,
+    next.charging_power_kw,
+    next.time_to_full_min,
+    next.odometer_km,
+    next.latitude,
+    next.longitude,
+    next.location_address,
+  ]);
+  if (sig !== lastPolestarSig) {
+    lastPolestarSig = sig;
+    refreshWidgetsOfType("polestar");
+  }
+}
+
 async function loadPolestarStatus() {
   try {
     const res = await fetch("/api/polestar/status");
-    const next = await res.json();
-    liveData.polestar = next;
-    renderPolestarModal();
-    const sig = JSON.stringify([
-      next.connected,
-      next.model,
-      next.battery_pct,
-      next.range_km,
-      next.charging_status,
-      next.charging_power_kw,
-      next.time_to_full_min,
-      next.odometer_km,
-      next.latitude,
-      next.longitude,
-      next.location_address,
-    ]);
-    if (sig !== lastPolestarSig) {
-      lastPolestarSig = sig;
-      refreshWidgetsOfType("polestar");
-    }
+    applyPolestarStatus(await res.json());
   } catch (e) {}
 }
 
@@ -568,7 +752,7 @@ function populateWidgetContent(tile, w) {
         <div class="muted" style="font-size:13px;margin-top:4px">${escapeHtml(wData.description || "")}</div>
         <div class="muted" style="font-size:12px">Wind ${escapeHtml(wData.wind_kmh || "-- km/h")}</div>
       </div>
-      <div class="muted" style="font-size:11px">Stockholm · Tap for hourly outlook</div>
+      <div class="muted" style="font-size:11px">${escapeHtml(currentCityName())} · Tap for hourly outlook</div>
     `;
   } else if (w.type === "polestar") {
     const ps = liveData.polestar;
@@ -586,19 +770,20 @@ function populateWidgetContent(tile, w) {
     }
 
     const socText = connected && ps.battery_pct != null ? `${ps.battery_pct}% SoC` : "78% SoC";
-    const rangeStr = connected && ps.range_km != null ? `${ps.range_km} km` : "342 km";
+    const rangeStr = connected && ps.range_km != null ? `${ps.range_km} km range` : "342 km range";
     const hasCoords = connected && ps.latitude != null && ps.longitude != null;
-    let locHtml = "";
+    let locHtml = `<span class="muted">Demo Mode</span>`;
     if (connected) {
       if (hasCoords) {
         const locLabel = ps.location_address || `${ps.latitude.toFixed(4)}, ${ps.longitude.toFixed(4)}`;
-        locHtml = ` · <button class="link-accent" style="background:none;border:none;padding:0;font:inherit;cursor:pointer;text-decoration:underline" onclick="event.stopPropagation(); openPolestarMapModal()">${escapeHtml(locLabel)}</button>`;
-      } else if (ps.odometer_km != null) {
-        locHtml = ` · ${escapeHtml(ps.odometer_km.toLocaleString())} km`;
+        locHtml = `<button class="polestar-loc-link link-accent" onclick="event.stopPropagation(); openPolestarMapModal()">📍 ${escapeHtml(locLabel)}</button>`;
+      } else {
+        locHtml = `<span class="muted">Connected</span>`;
       }
-    } else {
-      locHtml = " · Demo";
     }
+    const odoHtml = connected && ps.odometer_km != null
+      ? `<span class="polestar-odo">${escapeHtml(ps.odometer_km.toLocaleString())} km</span>`
+      : "";
 
     let badgeText = "Demo · Connect";
     let badgeClass = "";
@@ -639,11 +824,17 @@ function populateWidgetContent(tile, w) {
         <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
         <div class="swatches">${swatches}</div>
       </div>
-      <div class="polestar-foot" style="margin-top:4px">
-        <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
-        <span class="muted">${escapeHtml(rangeStr)}${locHtml}</span>
+      <div class="polestar-telemetry">
+        <div class="polestar-foot">
+          <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
+          <span class="polestar-range">${escapeHtml(rangeStr)}</span>
+        </div>
+        <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
+        <div class="polestar-meta">
+          ${locHtml}
+          ${odoHtml}
+        </div>
       </div>
-      <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
     `;
     const canvas = tile.querySelector(".polestar-3d-canvas");
     if (canvas && window.Polestar3DViewer) {
@@ -3038,6 +3229,26 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+// --- Server-Sent Events (SSE) ---
+let eventSource = null;
+function startEventStream() {
+  if (typeof EventSource === "undefined") return;
+  if (eventSource) eventSource.close();
+  eventSource = new EventSource("/api/events");
+  eventSource.addEventListener("bambu", (e) => {
+    try { applyBambuStatus(JSON.parse(e.data)); } catch (_) {}
+  });
+  eventSource.addEventListener("spotify", (e) => {
+    try { applySpotifyStatus(JSON.parse(e.data), 0); } catch (_) {}
+  });
+  eventSource.addEventListener("pihole", (e) => {
+    try { applyPiholeStatus(JSON.parse(e.data)); } catch (_) {}
+  });
+  eventSource.addEventListener("polestar", (e) => {
+    try { applyPolestarStatus(JSON.parse(e.data)); } catch (_) {}
+  });
+}
+
 // --- Init ---
 renderGrid();
 loadWeather();
@@ -3046,6 +3257,15 @@ loadWifiQr();
 loadBambuStatus();
 loadSpotifyStatus();
 loadPolestarStatus();
-setInterval(loadBambuStatus, 3000);
-setInterval(loadSpotifyStatus, 3000);
-setInterval(loadPolestarStatus, 30000);
+startEventStream();
+
+// Fallback polling only when SSE is not connected
+setInterval(() => {
+  if (eventSource && eventSource.readyState === EventSource.OPEN) return;
+  loadBambuStatus();
+  loadSpotifyStatus();
+}, 5000);
+setInterval(() => {
+  if (eventSource && eventSource.readyState === EventSource.OPEN) return;
+  loadPolestarStatus();
+}, 30000);
