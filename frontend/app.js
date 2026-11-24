@@ -4111,8 +4111,45 @@ function startEventStream() {
   });
 }
 
+function initAmbientPointerAura() {
+  const home = document.getElementById("screen-home");
+  const mesh = home?.querySelector(".ambient-mesh");
+  if (!home || !mesh) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+
+  let rafPending = false;
+  let clientX = 0;
+  let clientY = 0;
+
+  home.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
+    clientX = e.clientX;
+    clientY = e.clientY;
+    home.style.setProperty("--aura-opacity", "1");
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      const hr = home.getBoundingClientRect();
+      mesh.style.setProperty("--mx", `${clientX - hr.left}px`);
+      mesh.style.setProperty("--my", `${clientY - hr.top}px`);
+      const tiles = document.querySelectorAll("#widget-grid .widget-tile");
+      for (const tile of tiles) {
+        const tr = tile.getBoundingClientRect();
+        tile.style.setProperty("--wx", `${clientX - tr.left}px`);
+        tile.style.setProperty("--wy", `${clientY - tr.top}px`);
+      }
+      rafPending = false;
+    });
+  });
+
+  home.addEventListener("pointerleave", () => {
+    home.style.setProperty("--aura-opacity", "0");
+  });
+}
+
 // --- Init ---
 renderGrid();
+initAmbientPointerAura();
 loadWeather();
 loadPihole();
 loadWifiQr();
