@@ -261,13 +261,20 @@ fn authenticate_with_credentials(
     hasher.update(verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
 
-    let auth_url = format!(
-        "{OIDC_AUTH_URL}?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge_method=S256&code_challenge={}",
+    let mut state_rnd = [0u8; 32];
+    let _ = getrandom::getrandom(&mut state_rnd);
+    let state = URL_SAFE_NO_PAD.encode(state_rnd);
+
+    let oidc_query = format!(
+        "response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge_method=S256&code_challenge={}&response_mode=query",
         url_encode(OIDC_CLIENT_ID),
         url_encode(OIDC_REDIRECT_URI),
         url_encode(OIDC_SCOPE),
+        url_encode(&state),
         challenge
     );
+
+    let auth_url = format!("{OIDC_AUTH_URL}?{oidc_query}");
 
     let mut jar: HashMap<String, String> = HashMap::new();
     let mut current_url = auth_url;
@@ -317,7 +324,14 @@ fn authenticate_with_credentials(
         }
     }
 
-    let post_url = resume_url.ok_or_else(|| "Polestar login flow did not reach resume step".to_string())?;
+    let resume_base =
+        resume_url.ok_or_else(|| "Polestar login flow did not reach resume step".to_string())?;
+    let post_url = if resume_base.contains('?') {
+        format!("{resume_base}&{oidc_query}")
+    } else {
+        format!("{resume_base}?{oidc_query}")
+    };
+
     let mut req = agent.post(&post_url);
     let ck = cookie_header(&jar);
     if !ck.is_empty() {
@@ -334,6 +348,29 @@ fn authenticate_with_credentials(
     let mut code_opt = resp
         .header("location")
         .and_then(|loc| extract_query_param(loc, "code"));
+
+    // Handle Polestar Terms & Conditions / consent confirmation redirect (?uid=...)
+    if code_opt.is_none() {
+        if let Some(uid) = resp
+            .header("location")
+            .and_then(|loc| extract_query_param(loc, "uid"))
+        {
+            let mut confirm_req = agent.post(&post_url);
+            let ck = cookie_header(&jar);
+            if !ck.is_empty() {
+                confirm_req = confirm_req.set("Cookie", &ck);
+            }
+            let confirm_resp = match confirm_req.send_form(&[("pf.submit", "true"), ("subject", &uid)]) {
+                Ok(r) => r,
+                Err(ureq::Error::Status(_, r)) => r,
+                Err(e) => return Err(format!("Polestar consent submit failed: {e}")),
+            };
+            collect_cookies(&confirm_resp, &mut jar);
+            code_opt = confirm_resp
+                .header("location")
+                .and_then(|loc| extract_query_param(loc, "code"));
+        }
+    }
 
     // Follow up to 3 redirects if PingFederate chains another hop before sign-in-callback
     if code_opt.is_none() {
@@ -358,6 +395,13 @@ fn authenticate_with_credentials(
                 }
                 next_loc = Some(resolve_url(OIDC_BASE_URL, loc));
             }
+        }
+    }
+
+    if code_opt.is_none() && resp.header("location").is_none() {
+        let body = resp.into_string().unwrap_or_default();
+        if body.contains("ERR001") {
+            return Err("Invalid Polestar email or password (ERR001)".into());
         }
     }
 
@@ -511,16 +555,17 @@ fn graphql_query(
 }
 
 fn format_charging_status(raw: &str) -> String {
-    match raw {
-        "CHARGING_STATUS_CHARGING" | "CHARGING" => "Charging".into(),
-        "CHARGING_STATUS_DONE" | "COMPLETED" | "DONE" => "Complete".into(),
-        "CHARGING_STATUS_IDLE" | "NOT_CHARGING" | "DISCHARGING" | "IDLE" => "Parked".into(),
-        "CHARGING_STATUS_SCHEDULED" | "SCHEDULED" => "Scheduled".into(),
-        "CHARGING_STATUS_FAULT" | "FAULT" => "Fault".into(),
-        "CHARGING_STATUS_UNSPECIFIED" | "" => "Connected".into(),
-        other => other
-            .trim_start_matches("CHARGING_STATUS_")
-            .replace('_', " "),
+    let normalized = raw
+        .trim_start_matches("CHARGING_STATUS_V2_")
+        .trim_start_matches("CHARGING_STATUS_");
+    match normalized {
+        "CHARGING" => "Charging".into(),
+        "DONE" | "COMPLETED" => "Complete".into(),
+        "IDLE" | "NOT_CHARGING" | "DISCHARGING" => "Parked".into(),
+        "SCHEDULED" => "Scheduled".into(),
+        "FAULT" | "ERROR" => "Fault".into(),
+        "UNSPECIFIED" | "" => "Connected".into(),
+        other => other.replace('_', " "),
     }
 }
 

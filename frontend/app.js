@@ -665,23 +665,29 @@ function populateWidgetContent(tile, w) {
         </div>
       `;
     } else {
+      const hasTrack = Boolean(sp.track && sp.track.trim() && sp.track !== "Nothing playing");
       const pct = sp.duration_ms > 0 ? Math.min(100, (sp.progress_ms / sp.duration_ms) * 100) : 0;
-      const eqHtml = `<span class="spotify-eq ${sp.playing ? "" : "paused"}" aria-hidden="true"><span></span><span></span><span></span><span></span></span>`;
-      const nextHtml = sp.next_track
+      const eqHtml = hasTrack
+        ? `<span class="spotify-eq ${sp.playing ? "" : "paused"}" aria-hidden="true"><span></span><span></span><span></span><span></span></span>`
+        : "";
+      const nextHtml = hasTrack && sp.next_track
         ? `<span class="spotify-next-up">Next: ${escapeHtml(sp.next_track)}${sp.next_artist ? " · " + escapeHtml(sp.next_artist) : ""}</span>`
         : "";
+      const headerActions = hasTrack
+        ? `<span class="muted" style="font-size:11px">${escapeHtml(sp.device_name || "")}</span><button id="home-shuffle-btn" class="chip ${sp.shuffle_state ? "is-on" : ""}" style="padding:3px 9px;font-size:12px" title="Shuffle" onclick="event.stopPropagation(); toggleDiscoShuffle()">⇄</button><button id="home-like-btn" class="chip ${discoTrackLiked ? "is-liked" : ""}" style="padding:3px 9px;font-size:12px" title="Save to Liked Songs" onclick="event.stopPropagation(); toggleDiscoLike()">${discoTrackLiked ? "♥" : "♡"}</button><button class="chip" style="padding:3px 9px;font-size:12px" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>`
+        : `<button class="chip" style="padding:3px 9px;font-size:12px" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>`;
       tile.innerHTML = `
-        <div class="spotify-ambient-tint"></div>
-        ${header(`SPOTIFY ${eqHtml}${nextHtml}`, `<span class="muted" style="font-size:11px">${escapeHtml(sp.device_name || "")}</span><button id="home-shuffle-btn" class="chip ${sp.shuffle_state ? "is-on" : ""}" style="padding:3px 9px;font-size:12px" title="Shuffle" onclick="event.stopPropagation(); toggleDiscoShuffle()">⇄</button><button id="home-like-btn" class="chip ${discoTrackLiked ? "is-liked" : ""}" style="padding:3px 9px;font-size:12px" title="Save to Liked Songs" onclick="event.stopPropagation(); toggleDiscoLike()">${discoTrackLiked ? "♥" : "♡"}</button><button class="chip" style="padding:3px 9px;font-size:12px" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>`)}
+        ${header(`SPOTIFY ${eqHtml}${nextHtml}`, headerActions)}
         <div class="spotify-player">
           <div class="spotify-left">
-            ${sp.album_art ? `<img class="spotify-art" src="${sp.album_art}" alt="" />` : ""}
+            ${hasTrack && sp.album_art ? `<img class="spotify-art" src="${sp.album_art}" alt="" />` : ""}
             <div class="spotify-meta">
               <div class="spotify-title-row">
                 <span class="dot-online" style="background:${sp.playing ? "#34d399" : "#64748b"}"></span>
                 <span class="spotify-track">${escapeHtml(sp.track || "Nothing playing")}</span>
-                <span class="muted spotify-artist">${sp.artist ? "· " + escapeHtml(sp.artist) : ""}</span>
+                <span class="muted spotify-artist">${sp.artist ? "· " + escapeHtml(sp.artist) : (!hasTrack ? "· Start Spotify on any device" : "")}</span>
               </div>
+              ${hasTrack ? `
               <input
                 type="range"
                 class="spotify-scrubber"
@@ -698,13 +704,16 @@ function populateWidgetContent(tile, w) {
                 <span class="spotify-pos-time">${fmtMs(sp.progress_ms)}</span>
                 <span class="spotify-dur-time">${fmtMs(sp.duration_ms)}</span>
               </div>
+              ` : ""}
             </div>
           </div>
+          ${hasTrack ? `
           <div class="spotify-controls">
             <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('prev')">⏮</button>
             <button class="ctrl-btn primary" onclick="event.stopPropagation(); spotifyControl('${sp.playing ? "pause" : "play"}')">${sp.playing ? "⏸" : "▶"}</button>
             <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('next')">⏭</button>
           </div>
+          ` : ""}
         </div>
       `;
     }
@@ -772,19 +781,15 @@ function populateWidgetContent(tile, w) {
     tile.classList.add("clickable");
     tile.onclick = () => { if (!editMode) showScreen("printables"); };
     tile.innerHTML = `
-      ${header("PRINTABLES", `<span class="link-accent" style="font-size:11px">Browse →</span>`)}
+      ${header("3D MODELS", `<span class="link-accent" style="font-size:11px">Browse →</span>`)}
       <div style="display:flex;align-items:center;gap:12px">
         <div class="printables-icon-box" aria-hidden="true">
           <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
         </div>
         <div style="min-width:0">
           <div style="font-size:15px;font-weight:600">Browse 3D Models</div>
-          <div class="muted" style="font-size:12px">Gridfinity · Pi 5 · Polestar</div>
+          <div class="muted" style="font-size:12px">MakerWorld &amp; Printables</div>
         </div>
-      </div>
-      <div class="printables-tags">
-        <span class="mini-tag">STL 3D Preview</span>
-        <span class="mini-tag">1-Click Print</span>
       </div>
     `;
   }
@@ -1419,6 +1424,11 @@ function openBambuModal() {
     if (liveData.bambu.ip) document.getElementById("bambu-ip").value = liveData.bambu.ip;
     if (liveData.bambu.serial) document.getElementById("bambu-serial").value = liveData.bambu.serial;
   }
+  const details = document.getElementById("bambu-connect-details");
+  if (details) {
+    const detected = Boolean(liveData.bambu && (liveData.bambu.online || (liveData.bambu.ip && liveData.bambu.serial)));
+    details.open = !detected;
+  }
   renderBambuModal();
   openModal("modal-bambu");
 }
@@ -1695,10 +1705,14 @@ async function logoutBambuCloud() {
 }
 
 // --- Polestar Helpers ---
+let lastPolestarEmbedCoords = "";
+
 function renderPolestarModal() {
   const ps = liveData.polestar;
   const badge = document.getElementById("polestar-online-badge");
   const title = document.getElementById("polestar-modal-title");
+  const vinEl = document.getElementById("polestar-modal-vin");
+  const telemetryWrap = document.getElementById("polestar-telemetry-wrap");
   const details = document.getElementById("polestar-modal-details");
   const cachedBox = document.getElementById("polestar-cached-box");
   const cachedMsg = document.getElementById("polestar-cached-msg");
@@ -1710,18 +1724,54 @@ function renderPolestarModal() {
     badge.className = "fit-badge ok";
     badge.textContent = "● Connected";
     if (title) title.textContent = ps.model || "Polestar 2";
-    const parts = [];
-    if (ps.vin) parts.push(`VIN: ${ps.vin}`);
-    if (ps.battery_pct != null) parts.push(`Battery: ${ps.battery_pct}%`);
-    if (ps.range_km != null) parts.push(`Range: ${ps.range_km} km`);
-    if (ps.odometer_km != null) parts.push(`Odometer: ${ps.odometer_km.toLocaleString()} km`);
-    if (ps.charging_status) parts.push(`Status: ${ps.charging_status}`);
-    if (ps.location_address) {
-      parts.push(`Location: ${ps.location_address}`);
-    } else if (ps.latitude != null && ps.longitude != null) {
-      parts.push(`Location: ${ps.latitude.toFixed(5)}, ${ps.longitude.toFixed(5)}`);
+    if (vinEl) vinEl.textContent = ps.vin ? `VIN ${ps.vin}` : "";
+    if (details) details.textContent = "";
+    if (telemetryWrap) telemetryWrap.style.display = "flex";
+
+    const soc = ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : null;
+    const socEl = document.getElementById("ps-modal-soc");
+    const socBar = document.getElementById("ps-modal-soc-bar");
+    const rangeEl = document.getElementById("ps-modal-range");
+    const odoEl = document.getElementById("ps-modal-odo");
+    const stripEl = document.getElementById("ps-modal-status-strip");
+    const mapCard = document.getElementById("ps-modal-map-card");
+    const addrEl = document.getElementById("ps-modal-address");
+    const mapFrame = document.getElementById("ps-modal-map-frame");
+
+    if (socEl) socEl.textContent = soc != null ? `${soc}%` : "--%";
+    if (socBar) socBar.style.width = `${soc != null ? soc : 0}%`;
+    if (rangeEl) rangeEl.textContent = ps.range_km != null ? `${ps.range_km} km` : "-- km";
+    if (odoEl) odoEl.textContent = ps.odometer_km != null ? `${ps.odometer_km.toLocaleString()} km` : "-- km";
+
+    if (stripEl) {
+      const charging = (ps.charging_status || "").toLowerCase().includes("charging") && !(ps.charging_status || "").toLowerCase().includes("not");
+      stripEl.className = `ps-status-strip${charging ? " charging" : ""}`;
+      const powerText = ps.charging_power_kw ? ` · ${ps.charging_power_kw} kW` : "";
+      const etaText = ps.charging_mins ? `Est. full in ${ps.charging_mins}m` : "";
+      stripEl.innerHTML = `
+        <span>${charging ? "⚡" : "•"} ${escapeHtml(ps.charging_status || "Idle")}${escapeHtml(powerText)}</span>
+        <span class="muted" style="font-size:12px">${escapeHtml(etaText)}</span>
+      `;
     }
-    if (details) details.textContent = parts.join(" · ");
+
+    if (mapCard && ps.latitude != null && ps.longitude != null) {
+      mapCard.style.display = "block";
+      const lat = Number(ps.latitude);
+      const lon = Number(ps.longitude);
+      if (addrEl) {
+        addrEl.textContent = ps.location_address || `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+      }
+      const key = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+      if (mapFrame && lastPolestarEmbedCoords !== key) {
+        lastPolestarEmbedCoords = key;
+        const dLon = 0.004;
+        const dLat = 0.0025;
+        mapFrame.src = `https://www.openstreetmap.org/export/embed.html?bbox=${lon - dLon},${lat - dLat},${lon + dLon},${lat + dLat}&layer=mapnik&marker=${lat},${lon}`;
+      }
+    } else if (mapCard) {
+      mapCard.style.display = "none";
+    }
+
     if (cachedBox) cachedBox.style.display = "none";
     form.style.display = "none";
     actions.style.display = "flex";
@@ -1729,6 +1779,8 @@ function renderPolestarModal() {
     badge.className = "fit-badge warn";
     badge.textContent = ps && ps.configured ? "● Token Cached" : "● Demo";
     if (title) title.textContent = "Polestar 2";
+    if (vinEl) vinEl.textContent = "";
+    if (telemetryWrap) telemetryWrap.style.display = "none";
     if (details) details.textContent = ps && ps.error ? `Last error: ${ps.error}` : "";
     if (cachedBox) {
       if (ps && ps.configured) {

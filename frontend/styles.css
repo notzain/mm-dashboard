@@ -289,26 +289,33 @@ button {
 .mesh-orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(110px);
-  opacity: 0.24;
-  will-change: transform;
+  filter: blur(78px);
+  opacity: 0.28;
+  will-change: transform, opacity;
 }
 .mesh-orb.orb-a {
-  width: 440px;
-  height: 440px;
-  top: -120px;
-  left: -90px;
+  width: 420px;
+  height: 420px;
+  top: -60px;
+  left: -40px;
   background: var(--accent);
-  animation: orb-float-a 18s ease-in-out infinite;
+  animation: orb-float-a 22s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
 }
 .mesh-orb.orb-b {
-  width: 400px;
-  height: 400px;
-  bottom: -140px;
-  right: -80px;
-  background: color-mix(in srgb, var(--accent) 55%, #34d399);
-  opacity: 0.16;
-  animation: orb-float-b 22s ease-in-out infinite;
+  width: 390px;
+  height: 390px;
+  bottom: -80px;
+  right: -40px;
+  background: color-mix(in srgb, var(--accent) 50%, #a855f7);
+  animation: orb-float-b 26s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+}
+.mesh-orb.orb-c {
+  width: 340px;
+  height: 340px;
+  top: 28%;
+  left: 36%;
+  background: #34d399;
+  animation: orb-float-c 20s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
 }
 .mesh-dots {
   position: absolute;
@@ -318,12 +325,21 @@ button {
   background-size: 28px 28px;
 }
 @keyframes orb-float-a {
-  0%, 100% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(4%, 3%) scale(1.08); }
+  0% { transform: translate(0, 0) scale(1); opacity: 0.20; }
+  35% { transform: translate(18vw, 10vh) scale(1.14); opacity: 0.34; }
+  70% { transform: translate(34vw, 22vh) scale(0.96); opacity: 0.26; }
+  100% { transform: translate(22vw, 34vh) scale(1.08); opacity: 0.16; }
 }
 @keyframes orb-float-b {
-  0%, 100% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(-4%, -3%) scale(1.06); }
+  0% { transform: translate(0, 0) scale(1); opacity: 0.16; }
+  35% { transform: translate(-18vw, -12vh) scale(1.12); opacity: 0.28; }
+  70% { transform: translate(-32vw, -22vh) scale(0.96); opacity: 0.22; }
+  100% { transform: translate(-16vw, -30vh) scale(1.06); opacity: 0.14; }
+}
+@keyframes orb-float-c {
+  0% { transform: translate(-12vw, 8vh) scale(0.95); opacity: 0.14; }
+  45% { transform: translate(10vw, -10vh) scale(1.15); opacity: 0.28; }
+  100% { transform: translate(-6vw, -18vh) scale(1.02); opacity: 0.16; }
 }
 @keyframes live-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -1042,14 +1058,12 @@ html[data-orientation="portrait"] .bambu-inputs {
   50% { transform: scaleY(1); }
 }
 .spotify-ambient-tint {
-  position: absolute;
-  right: -36px;
-  top: -36px;
-  width: 160px;
-  height: 160px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(52, 211, 153, 0.22), transparent 70%);
-  pointer-events: none;
+  display: none;
+}
+@keyframes spotify-glow-drift {
+  0% { transform: translate(0, 0) scale(0.95); opacity: 0.55; }
+  45% { transform: translate(-28px, 14px) scale(1.18); opacity: 1; }
+  100% { transform: translate(-12px, 28px) scale(1.04); opacity: 0.6; }
 }
 .spotify-time-row {
   display: flex;
@@ -1234,12 +1248,12 @@ html[data-orientation="portrait"] .widget-grid {
 
 .widget-tile {
   container-type: size;
-  background: color-mix(in srgb, var(--card) 68%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: color-mix(in srgb, var(--card) 58%, transparent);
+  backdrop-filter: blur(22px) saturate(175%) brightness(1.06);
+  -webkit-backdrop-filter: blur(22px) saturate(175%) brightness(1.06);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
     0 12px 28px -14px rgba(0, 0, 0, 0.45);
   border-radius: 18px;
   padding: clamp(10px, 5cqmin, 18px);
@@ -2398,3 +2412,82 @@ html[data-orientation="portrait"] .widget-grid {
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.25);
 }
+
+/* Redesigned Polestar Modal & Embedded Map */
+.ps-telemetry-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ps-soc-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  margin-top: 8px;
+  overflow: hidden;
+}
+.ps-soc-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  transition: width 0.35s ease;
+}
+.ps-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ps-status-strip.charging {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.32);
+  color: #a7f3d0;
+}
+.ps-map-card {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.ps-map-head {
+  padding: 10px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.ps-embed-map {
+  display: block;
+  width: 100%;
+  height: 195px;
+  border: 0;
+  background: #0f172a;
+}
+
+.bambu-connect-details {
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.35);
+}
+.bambu-connect-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.bambu-connect-summary::-webkit-details-marker { display: none; }
+.bambu-connect-details[open] #bambu-setup-hint { display: none; }

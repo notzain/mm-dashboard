@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=31" />
+  <link rel="stylesheet" href="/styles.css?v=37" />
 </head>
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -18,6 +18,7 @@
       <div class="ambient-mesh" aria-hidden="true">
         <div class="mesh-orb orb-a"></div>
         <div class="mesh-orb orb-b"></div>
+        <div class="mesh-orb orb-c"></div>
         <div class="mesh-dots"></div>
       </div>
 
@@ -405,22 +406,31 @@
         <div class="label">AMS LITE · LOADED FILAMENTS</div>
         <div id="bambu-trays" class="tray-grid"></div>
 
-        <div class="bambu-connect-box">
-          <div class="modal-head">
-            <span style="font-size:12px;font-weight:600">Auto-Detect Printer</span>
-            <button id="bambu-scan-btn" class="btn-primary" onclick="discoverBambu()">Scan Network</button>
+        <details id="bambu-connect-details" class="bambu-connect-details" open>
+          <summary class="bambu-connect-summary">
+            <span>Printer Setup &amp; Auto-Detect</span>
+            <span id="bambu-setup-hint" class="muted" style="font-size:11px">Expand to scan or edit</span>
+          </summary>
+          <div class="bambu-connect-box" style="margin-top:10px">
+            <div class="modal-head">
+              <span style="font-size:12px;font-weight:600">Auto-Detect Printer</span>
+              <button id="bambu-scan-btn" class="btn-primary" onclick="discoverBambu()">Scan Network</button>
+            </div>
+            <div id="bambu-busy-bar" class="bambu-busy-bar" hidden></div>
+            <div id="bambu-scan-msg" class="muted" style="font-size:12px">Click Scan Network to auto-detect your printer on the local network.</div>
+            <div class="bambu-inputs">
+              <input id="bambu-ip" type="text" placeholder="Printer IP (e.g. 192.168.1.42)" />
+              <input id="bambu-serial" type="text" placeholder="Serial Number" />
+              <input id="bambu-code" type="password" placeholder="8-digit Access Code" />
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <button id="bambu-connect-btn" class="btn-success" onclick="connectBambu()">Connect</button>
+            </div>
           </div>
-          <div id="bambu-busy-bar" class="bambu-busy-bar" hidden></div>
-          <div id="bambu-scan-msg" class="muted" style="font-size:12px">Click Scan Network to auto-detect your A1 on the local network.</div>
-          <div class="bambu-inputs">
-            <input id="bambu-ip" type="text" placeholder="Printer IP (e.g. 192.168.1.42)" />
-            <input id="bambu-serial" type="text" placeholder="Serial Number" />
-            <input id="bambu-code" type="password" placeholder="8-digit Access Code" />
-          </div>
-          <div class="modal-head">
-            <button class="btn-secondary" onclick="closeModal('modal-bambu')">Close</button>
-            <button id="bambu-connect-btn" class="btn-success" onclick="connectBambu()">Connect</button>
-          </div>
+        </details>
+
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn-secondary" onclick="closeModal('modal-bambu')">Close</button>
         </div>
       </div>
     </div>
@@ -505,15 +515,47 @@
       </div>
     </div>
 
-    <!-- MODAL: Polestar ID Connection -->
+    <!-- MODAL: Polestar ID Connection & Telemetry -->
     <div id="modal-polestar" class="modal" onclick="closeModal('modal-polestar')">
-      <div class="modal-card wide" onclick="event.stopPropagation()">
+      <div class="modal-card wide" style="width:min(520px,92vw)" onclick="event.stopPropagation()">
         <div class="modal-head">
           <div>
-            <div class="label">POLESTAR ID TELEMETRY</div>
+            <div class="label">POLESTAR TELEMETRY</div>
             <h3 id="polestar-modal-title">Polestar 2</h3>
+            <div id="polestar-modal-vin" class="muted" style="font-size:12px;margin-top:2px"></div>
           </div>
           <span id="polestar-online-badge" class="fit-badge warn">● Demo</span>
+        </div>
+
+        <div id="polestar-telemetry-wrap" class="ps-telemetry-wrap" style="display:none">
+          <div class="bambu-metrics">
+            <div class="bambu-metric">
+              <div class="label">BATTERY</div>
+              <div id="ps-modal-soc" class="bambu-val">--%</div>
+              <div class="ps-soc-track"><div id="ps-modal-soc-bar" class="ps-soc-fill"></div></div>
+            </div>
+            <div class="bambu-metric">
+              <div class="label">RANGE</div>
+              <div id="ps-modal-range" class="bambu-val">-- km</div>
+            </div>
+            <div class="bambu-metric">
+              <div class="label">ODOMETER</div>
+              <div id="ps-modal-odo" class="bambu-val">-- km</div>
+            </div>
+          </div>
+
+          <div id="ps-modal-status-strip" class="ps-status-strip"></div>
+
+          <div id="ps-modal-map-card" class="ps-map-card" style="display:none">
+            <div class="ps-map-head">
+              <div style="min-width:0">
+                <div class="label">LOCATION</div>
+                <div id="ps-modal-address" style="font-size:13px;font-weight:600;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+              </div>
+              <button type="button" class="btn-secondary" style="padding:5px 10px;font-size:12px;white-space:nowrap" onclick="openPolestarMapModal()">Full Map ↗</button>
+            </div>
+            <iframe id="ps-modal-map-frame" class="ps-embed-map" title="Polestar Location Map" loading="lazy" referrerpolicy="no-referrer"></iframe>
+          </div>
         </div>
 
         <div id="polestar-modal-details" class="muted" style="font-size:12px"></div>
