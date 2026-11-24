@@ -119,7 +119,7 @@ function syncLocationLabels() {
   if (greetEl) {
     const h = new Date().getHours();
     const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-    greetEl.textContent = `${part} · ${city}`;
+    greetEl.textContent = part;
   }
 }
 
@@ -149,7 +149,7 @@ function updateClockData() {
   const greetEl = document.getElementById("hero-greeting");
   if (greetEl) {
     const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-    greetEl.textContent = `${part} · ${currentCityName()}`;
+    greetEl.textContent = part;
   }
   const weekEl = document.getElementById("hero-week");
   if (weekEl) weekEl.textContent = `${now.getFullYear()} · Week ${getIsoWeek(now)}`;

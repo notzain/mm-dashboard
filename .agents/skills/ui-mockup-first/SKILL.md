@@ -32,9 +32,14 @@ approve the layout, hierarchy, and interactions first.
    - Link the HTML mockup artifact in your response.
    - Ask the user what they want adjusted (layout, density, colors, controls, or
      data displayed) before writing the production UI code.
+   - **Iterate on the mockup for any feedback**: If the user picks an option with
+     changes or requests adjustments (e.g., "I like C, but make it bigger"),
+     update the HTML mockup artifact first and re-present it—do not treat
+     feedback on a choice as approval to move to implementation.
    - **Do not exit the mockup stage unless the user explicitly specifies so**:
-     Never proceed to editing production UI files until the user explicitly
-     approves moving to implementation.
+     Never proceed to editing production UI files (or planning/inspecting for
+     implementation) until the user gives an unambiguous go-ahead with no
+     pending visual changes.
 
 3. **Proceed to Implementation**:
    - Only once the user explicitly specifies to proceed, implement the real UI in
