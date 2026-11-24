@@ -4,9 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=27" />
+  <link rel="stylesheet" href="/styles.css?v=30" />
 </head>
 <body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
   <div id="app">
     <!-- SCREEN 0: Customizable Widget Grid Home -->
     <section id="screen-home" class="screen active">
@@ -117,7 +118,7 @@
             <button type="button" class="grid-size-btn" data-cols="4" onclick="setPrintablesGridSize('4')">4</button>
             <button type="button" class="grid-size-btn" data-cols="5" onclick="setPrintablesGridSize('5')">5</button>
           </div>
-          <div class="bambu-pill">Bambu A1: <span id="bambu-status">Offline</span></div>
+          <div class="bambu-pill"><span id="bambu-pill-name">Bambu Lab</span>: <span id="bambu-status">Offline</span></div>
         </div>
       </header>
 
@@ -378,15 +379,41 @@
           </div>
         </div>
 
+        <div class="bambu-controls-box">
+          <div class="bambu-controls-head">
+            <span class="label">PRINTER CONTROLS</span>
+            <span id="bambu-control-feedback" class="muted" style="font-size:12px">Ready</span>
+          </div>
+          <div class="bambu-controls-row">
+            <button id="bambu-ctrl-pause-resume" class="bambu-ctrl-btn pause" onclick="toggleBambuPauseResume()" disabled>
+              <span id="bambu-pause-icon">⏸</span>
+              <span id="bambu-pause-label">Pause</span>
+            </button>
+            <button id="bambu-ctrl-stop" class="bambu-ctrl-btn stop" onclick="armBambuStop()" disabled>
+              <span>⏹</span>
+              <span>Stop</span>
+            </button>
+            <div id="bambu-stop-confirm" class="bambu-stop-confirm">
+              <button class="bambu-btn-danger" onclick="confirmBambuStop()">Confirm</button>
+              <button class="bambu-btn-ghost" onclick="cancelBambuStop()">Cancel</button>
+            </div>
+            <button id="bambu-ctrl-light" class="bambu-ctrl-btn light-off" onclick="toggleBambuLight()" disabled>
+              <span>💡</span>
+              <span id="bambu-light-label">Light</span>
+            </button>
+          </div>
+        </div>
+
         <div class="label">AMS LITE · LOADED FILAMENTS</div>
         <div id="bambu-trays" class="tray-grid"></div>
 
         <div class="bambu-connect-box">
           <div class="modal-head">
-            <span style="font-size:12px;font-weight:600">LAN Auto-Detect (SSDP)</span>
-            <button class="btn-primary" onclick="discoverBambu()">Scan Network</button>
+            <span style="font-size:12px;font-weight:600">Auto-Detect Printer</span>
+            <button id="bambu-scan-btn" class="btn-primary" onclick="discoverBambu()">Scan Network</button>
           </div>
-          <div id="bambu-scan-msg" class="muted" style="font-size:12px">Click Scan Network to auto-detect your A1 on the LAN.</div>
+          <div id="bambu-busy-bar" class="bambu-busy-bar" hidden></div>
+          <div id="bambu-scan-msg" class="muted" style="font-size:12px">Click Scan Network to auto-detect your A1 on the local network.</div>
           <div class="bambu-inputs">
             <input id="bambu-ip" type="text" placeholder="Printer IP (e.g. 192.168.1.42)" />
             <input id="bambu-serial" type="text" placeholder="Serial Number" />
@@ -394,7 +421,7 @@
           </div>
           <div class="modal-head">
             <button class="btn-secondary" onclick="closeModal('modal-bambu')">Close</button>
-            <button class="btn-success" onclick="connectBambu()">Connect LAN MQTT</button>
+            <button id="bambu-connect-btn" class="btn-success" onclick="connectBambu()">Connect</button>
           </div>
         </div>
       </div>

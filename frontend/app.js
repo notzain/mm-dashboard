@@ -223,15 +223,61 @@ async function loadWifiQr() {
   } catch (e) {}
 }
 
+let lastBambuOnlineState = null;
+
+function showDashboardToast({ kind, title, message, autoDismissMs = 0 }) {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+  const el = document.createElement("div");
+  el.className = `dashboard-toast ${kind === "err" ? "err" : "ok"}`;
+  el.innerHTML = `
+    <div class="dashboard-toast-icon">${kind === "err" ? "!" : "✓"}</div>
+    <div class="dashboard-toast-body">
+      <div class="dashboard-toast-title">${escapeHtml(title)}</div>
+      <div class="dashboard-toast-desc">${escapeHtml(message)}</div>
+    </div>
+    <button class="dashboard-toast-close" aria-label="Dismiss" onclick="this.parentElement.remove()">✕</button>
+  `;
+  container.appendChild(el);
+  if (autoDismissMs > 0) {
+    setTimeout(() => { if (el.parentElement) el.remove(); }, autoDismissMs);
+  }
+}
+
 async function loadBambuStatus() {
   try {
     const res = await fetch("/api/bambu/status");
-    liveData.bambu = await res.json();
+    const next = await res.json();
+    if (next && next.online) {
+      const prev = lastBambuOnlineState;
+      const activePrev = prev === "RUNNING" || prev === "PAUSE" || prev === "PREPARE";
+      if (activePrev && next.gcode_state === "FINISH") {
+        showDashboardToast({
+          kind: "ok",
+          title: "Bambu A1 Print Finished",
+          message: "Your print reached 100% and is ready to remove from the build plate.",
+          autoDismissMs: 30000,
+        });
+      } else if (prev !== null && prev !== "FAILED" && next.gcode_state === "FAILED") {
+        const codeText = next.print_error ? ` (error code ${next.print_error})` : "";
+        showDashboardToast({
+          kind: "err",
+          title: "Bambu A1 Print Error",
+          message: `Print stopped with state FAILED${codeText}. Check the printer before restarting.`,
+        });
+      }
+      lastBambuOnlineState = next.gcode_state;
+    }
+    liveData.bambu = next;
     const bText = liveData.bambu.online
       ? (liveData.bambu.gcode_state === "RUNNING" ? `Printing ${liveData.bambu.progress_pct}%` : `Online (${liveData.bambu.gcode_state})`)
       : "Offline";
     const bPill = document.getElementById("bambu-status");
     if (bPill) bPill.textContent = bText;
+    const bPillName = document.getElementById("bambu-pill-name");
+    if (bPillName && liveData.bambu && liveData.bambu.model) {
+      bPillName.textContent = liveData.bambu.model.replace(/^Bambu Lab\s+/i, "Bambu ");
+    }
     renderBambuModal();
     refreshWidgetsOfType("bambu");
   } catch (e) {}
@@ -668,7 +714,7 @@ function populateWidgetContent(tile, w) {
     tile.classList.add("clickable");
     tile.onclick = () => { if (!editMode) openBambuModal(); };
     tile.innerHTML = `
-      ${header("BAMBU LAB A1", `<span class="fit-badge ${online ? "ok" : "warn"}">${online ? "● Online" : "● Offline"}</span>`)}
+      ${header((b && b.model ? b.model : "Bambu Lab").toUpperCase(), `<span class="fit-badge ${online ? "ok" : "warn"}">${online ? "● Online" : "● Offline"}</span>`)}
       <div>
         <div style="font-size:15px;font-weight:600">${escapeHtml(statusText)}</div>
         ${printing ? `<div class="bambu-progress-track"><div class="bambu-progress-fill" style="width:${pct}%"></div></div>` : ""}
@@ -1137,6 +1183,93 @@ function renderBambuModal() {
     `;
     traysEl.appendChild(div);
   }
+
+  const activePrint = b.online && (b.gcode_state === "RUNNING" || b.gcode_state === "PAUSE");
+  const btnPR = document.getElementById("bambu-ctrl-pause-resume");
+  const iconPR = document.getElementById("bambu-pause-icon");
+  const labelPR = document.getElementById("bambu-pause-label");
+  const btnStop = document.getElementById("bambu-ctrl-stop");
+  const btnLight = document.getElementById("bambu-ctrl-light");
+  const lightLabel = document.getElementById("bambu-light-label");
+
+  if (btnPR && iconPR && labelPR) {
+    btnPR.disabled = !activePrint;
+    if (b.gcode_state === "PAUSE") {
+      iconPR.textContent = "▶";
+      labelPR.textContent = "Resume";
+      btnPR.className = "bambu-ctrl-btn resume";
+    } else {
+      iconPR.textContent = "⏸";
+      labelPR.textContent = "Pause";
+      btnPR.className = "bambu-ctrl-btn pause";
+    }
+  }
+  if (btnStop) {
+    btnStop.disabled = !activePrint;
+    if (!activePrint) cancelBambuStop();
+  }
+  if (btnLight && lightLabel) {
+    btnLight.disabled = !b.online;
+    if (b.chamber_light === true) {
+      btnLight.className = "bambu-ctrl-btn light-on";
+      lightLabel.textContent = "Light: ON";
+    } else if (b.chamber_light === false) {
+      btnLight.className = "bambu-ctrl-btn light-off";
+      lightLabel.textContent = "Light: OFF";
+    } else {
+      btnLight.className = "bambu-ctrl-btn light-off";
+      lightLabel.textContent = "Light";
+    }
+  }
+}
+
+function armBambuStop() {
+  const btn = document.getElementById("bambu-ctrl-stop");
+  const box = document.getElementById("bambu-stop-confirm");
+  if (btn) btn.style.display = "none";
+  if (box) box.classList.add("active");
+}
+
+function cancelBambuStop() {
+  const btn = document.getElementById("bambu-ctrl-stop");
+  const box = document.getElementById("bambu-stop-confirm");
+  if (btn) btn.style.display = "inline-flex";
+  if (box) box.classList.remove("active");
+}
+
+async function confirmBambuStop() {
+  cancelBambuStop();
+  await sendBambuControl("stop");
+}
+
+async function toggleBambuPauseResume() {
+  const paused = liveData.bambu && liveData.bambu.gcode_state === "PAUSE";
+  await sendBambuControl(paused ? "resume" : "pause");
+}
+
+async function toggleBambuLight() {
+  const nextOn = !(liveData.bambu && liveData.bambu.chamber_light === true);
+  await sendBambuControl("light", nextOn);
+}
+
+async function sendBambuControl(action, lightOn = null) {
+  const fb = document.getElementById("bambu-control-feedback");
+  if (fb) fb.textContent = `Sending ${action}...`;
+  try {
+    const body = lightOn === null ? { action } : { action, light_on: lightOn };
+    const res = await fetch("/api/bambu/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (fb) {
+      fb.textContent = data.ok ? (data.message || "Sent") : (data.error || "Command failed");
+    }
+    setTimeout(loadBambuStatus, 400);
+  } catch (e) {
+    if (fb) fb.textContent = "Request failed";
+  }
 }
 
 function openBambuModal() {
@@ -1148,17 +1281,33 @@ function openBambuModal() {
   openModal("modal-bambu");
 }
 
+function setBambuConnectBusy(busy) {
+  for (const id of ["bambu-ip", "bambu-serial", "bambu-code", "bambu-scan-btn", "bambu-connect-btn"]) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = busy;
+  }
+  const bar = document.getElementById("bambu-busy-bar");
+  if (bar) bar.hidden = !busy;
+}
+
 async function discoverBambu() {
   const msg = document.getElementById("bambu-scan-msg");
-  msg.textContent = "Scanning LAN via SSDP / Port 8883...";
-  const res = await fetch("/api/bambu/discover", { method: "POST" });
-  const d = await res.json();
-  if (d.found) {
-    document.getElementById("bambu-ip").value = d.ip;
-    document.getElementById("bambu-serial").value = d.serial;
-    msg.textContent = `Found ${d.model} at ${d.ip}`;
-  } else {
-    msg.textContent = "No printer detected — enter IP & Serial manually.";
+  msg.textContent = "Scanning local network...";
+  setBambuConnectBusy(true);
+  try {
+    const res = await fetch("/api/bambu/discover", { method: "POST" });
+    const d = await res.json();
+    if (d.found) {
+      document.getElementById("bambu-ip").value = d.ip;
+      document.getElementById("bambu-serial").value = d.serial;
+      msg.textContent = `Found ${d.model} at ${d.ip}`;
+    } else {
+      msg.textContent = "No printer detected — enter IP & Serial manually.";
+    }
+  } catch (e) {
+    msg.textContent = "Network scan failed — enter IP & Serial manually.";
+  } finally {
+    setBambuConnectBusy(false);
   }
 }
 
@@ -1166,16 +1315,29 @@ async function connectBambu() {
   const ip = document.getElementById("bambu-ip").value.trim();
   const serial = document.getElementById("bambu-serial").value.trim();
   const access_code = document.getElementById("bambu-code").value.trim();
+  const msg = document.getElementById("bambu-scan-msg");
   if (!ip || !serial || !access_code) {
-    document.getElementById("bambu-scan-msg").textContent = "Enter IP, Serial, and 8-digit Access Code.";
+    msg.textContent = "Enter IP, Serial, and 8-digit Access Code.";
     return;
   }
-  await fetch("/api/bambu/connect", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ip, serial, access_code }),
-  });
-  setTimeout(loadBambuStatus, 1000);
+  msg.textContent = "Connecting to printer...";
+  setBambuConnectBusy(true);
+  try {
+    await fetch("/api/bambu/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip, serial, access_code }),
+    });
+    await new Promise((r) => setTimeout(r, 1000));
+    await loadBambuStatus();
+    msg.textContent = liveData.bambu && liveData.bambu.online
+      ? "Connected to printer."
+      : (liveData.bambu && liveData.bambu.message ? liveData.bambu.message : "Connection requested.");
+  } catch (e) {
+    msg.textContent = "Connection request failed.";
+  } finally {
+    setBambuConnectBusy(false);
+  }
 }
 
 function openPrintModal(printId, title) {

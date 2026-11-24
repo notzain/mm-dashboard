@@ -15,6 +15,7 @@ use tower_http::services::ServeDir;
 #[derive(Clone)]
 struct AppState {
     bambu: Arc<RwLock<services::bambu::BambuState>>,
+    bambu_mqtt: Arc<RwLock<Option<services::bambu::BambuMqttClient>>>,
     mqtt_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
@@ -61,6 +62,13 @@ struct BambuPrintBody {
     print_id: String,
     title: String,
     tray_id: u8,
+}
+
+#[derive(Deserialize)]
+struct BambuControlBody {
+    action: String,
+    #[serde(default)]
+    light_on: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -325,7 +333,7 @@ async fn api_bambu_status(State(st): State<AppState>) -> Json<services::bambu::B
 }
 
 async fn api_bambu_discover() -> Json<services::bambu::DiscoveredPrinter> {
-    let res = tokio::task::spawn_blocking(|| services::bambu::discover_printer(2500))
+    let res = tokio::task::spawn_blocking(|| services::bambu::discover_printer(5500))
         .await
         .unwrap_or_else(|_| services::bambu::DiscoveredPrinter {
             found: false,
@@ -340,6 +348,11 @@ async fn api_bambu_connect(
     State(st): State<AppState>,
     Json(body): Json<BambuConnectBody>,
 ) -> Json<serde_json::Value> {
+    services::bambu::save_auth(&services::bambu::StoredBambuAuth {
+        ip: body.ip.clone(),
+        serial: body.serial.clone(),
+        access_code: body.access_code.clone(),
+    });
     let mut handle_guard = st.mqtt_task.lock().await;
     if let Some(old) = handle_guard.take() {
         old.abort();
@@ -349,9 +362,33 @@ async fn api_bambu_connect(
         body.serial,
         body.access_code,
         st.bambu.clone(),
+        st.bambu_mqtt.clone(),
     );
     *handle_guard = Some(handle);
     Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_bambu_control(
+    State(st): State<AppState>,
+    Json(body): Json<BambuControlBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match services::bambu::send_command(
+        &st.bambu_mqtt,
+        &st.bambu,
+        body.action.trim(),
+        body.light_on,
+    )
+    .await
+    {
+        Ok(msg) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "message": msg })),
+        ),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
 }
 
 async fn api_bambu_print(
@@ -600,20 +637,37 @@ async fn api_spotify_like(axum::Json(body): axum::Json<SpotifyLikeBody>) -> Json
 #[tokio::main]
 async fn main() {
     let bambu_state = Arc::new(RwLock::new(services::bambu::BambuState::default()));
+    let bambu_mqtt = Arc::new(RwLock::new(None));
     let mqtt_task = Arc::new(Mutex::new(None));
 
-    // Auto-connect on startup if env vars are provided
+    // Auto-connect on startup from env vars or cached ~/.mm-dashboard/bambu_auth.json
     if let (Ok(ip), Ok(serial), Ok(code)) = (
         std::env::var("MM_BAMBU_IP"),
         std::env::var("MM_BAMBU_SERIAL"),
         std::env::var("MM_BAMBU_ACCESS_CODE"),
     ) {
-        let handle = services::bambu::spawn_mqtt_listener(ip, serial, code, bambu_state.clone());
+        let handle = services::bambu::spawn_mqtt_listener(
+            ip,
+            serial,
+            code,
+            bambu_state.clone(),
+            bambu_mqtt.clone(),
+        );
+        *mqtt_task.lock().await = Some(handle);
+    } else if let Some(saved) = services::bambu::load_saved_auth() {
+        let handle = services::bambu::spawn_mqtt_listener(
+            saved.ip,
+            saved.serial,
+            saved.access_code,
+            bambu_state.clone(),
+            bambu_mqtt.clone(),
+        );
         *mqtt_task.lock().await = Some(handle);
     }
 
     let state = AppState {
         bambu: bambu_state,
+        bambu_mqtt,
         mqtt_task,
     };
 
@@ -632,6 +686,7 @@ async fn main() {
         .route("/api/bambu/status", get(api_bambu_status))
         .route("/api/bambu/discover", post(api_bambu_discover))
         .route("/api/bambu/connect", post(api_bambu_connect))
+        .route("/api/bambu/control", post(api_bambu_control))
         .route("/api/bambu/print", post(api_bambu_print))
         .route("/api/spotify/status", get(api_spotify_status))
         .route("/api/spotify/login", get(api_spotify_login))
