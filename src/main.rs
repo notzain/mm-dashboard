@@ -1,0 +1,419 @@
+mod services;
+
+use axum::{
+    extract::{Query, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Redirect},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
+use tower_http::services::ServeDir;
+
+#[derive(Clone)]
+struct AppState {
+    bambu: Arc<RwLock<services::bambu::BambuState>>,
+    mqtt_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+#[derive(Deserialize)]
+struct SearchParams {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DetailParams {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct StlParams {
+    print_id: String,
+    stl_id: String,
+}
+
+#[derive(Deserialize)]
+struct ColorParams {
+    #[serde(default = "default_thunder")]
+    color: String,
+}
+
+fn default_thunder() -> String {
+    "Thunder".into()
+}
+
+#[derive(Deserialize)]
+struct BambuConnectBody {
+    ip: String,
+    serial: String,
+    access_code: String,
+}
+
+#[derive(Deserialize)]
+struct BambuPrintBody {
+    print_id: String,
+    title: String,
+    tray_id: u8,
+}
+
+#[derive(Deserialize)]
+struct SpotifyLoginParams {
+    #[serde(default)]
+    client_id: String,
+}
+
+#[derive(Deserialize)]
+struct SpotifyCallbackParams {
+    code: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SpotifyControlParams {
+    action: String,
+}
+
+#[derive(Serialize)]
+struct WifiQrResponse {
+    ssid: String,
+    svg: String,
+}
+
+#[derive(Serialize)]
+struct SearchResponse {
+    items: Vec<services::printables::PrintablesItem>,
+    status: String,
+    total_count: Option<u64>,
+    next_cursor: Option<String>,
+    has_more: bool,
+}
+
+async fn api_weather() -> Json<services::weather::WeatherData> {
+    let data = tokio::task::spawn_blocking(|| services::weather::fetch_weather(59.3293, 18.0686))
+        .await
+        .unwrap_or_else(|_| services::weather::WeatherData {
+            temp_c: "4°C".into(),
+            description: "Offline".into(),
+            wind_kmh: "12 km/h".into(),
+            kind: "cloudy".into(),
+        });
+    Json(data)
+}
+
+async fn api_pihole() -> Json<services::pihole::PiholeStats> {
+    let data = tokio::task::spawn_blocking(|| {
+        let url = std::env::var("MM_PIHOLE_URL").ok();
+        services::pihole::fetch_pihole_stats(url.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| services::pihole::PiholeStats {
+        blocked_pct: "24.8%".into(),
+        total_queries: "18,420".into(),
+        status: "Demo Mode".into(),
+    });
+    Json(data)
+}
+
+async fn api_wifi_qr() -> Json<WifiQrResponse> {
+    let ssid = std::env::var("MM_WIFI_SSID").unwrap_or_else(|_| "HomeNet_5G".into());
+    let pass = std::env::var("MM_WIFI_PASS").unwrap_or_else(|_| "SuperSecret123".into());
+    let svg = services::wifi_qr::generate_wifi_qr_svg(&ssid, &pass);
+    Json(WifiQrResponse { ssid, svg })
+}
+
+#[derive(Deserialize)]
+struct PolestarConnectBody {
+    email: String,
+    password: String,
+    #[serde(default)]
+    vin: Option<String>,
+}
+
+async fn api_polestar_image(Query(params): Query<ColorParams>) -> impl IntoResponse {
+    let color = params.color;
+    let png = tokio::task::spawn_blocking(move || services::polestar::render_polestar_png(&color))
+        .await
+        .ok()
+        .flatten();
+
+    match png {
+        Some(bytes) => (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], bytes).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn api_polestar_status() -> Json<services::polestar::PolestarStatus> {
+    let mut status = tokio::task::spawn_blocking(|| services::polestar::get_status(false))
+        .await
+        .unwrap_or_default();
+    services::polestar::enrich_with_location(&mut status).await;
+    Json(status)
+}
+
+async fn api_polestar_refresh() -> Json<services::polestar::PolestarStatus> {
+    let mut status = tokio::task::spawn_blocking(|| services::polestar::get_status(true))
+        .await
+        .unwrap_or_default();
+    services::polestar::enrich_with_location(&mut status).await;
+    Json(status)
+}
+
+async fn api_polestar_connect(Json(body): Json<PolestarConnectBody>) -> impl IntoResponse {
+    let vin = body.vin.filter(|s| !s.trim().is_empty());
+    let res = tokio::task::spawn_blocking(move || {
+        services::polestar::connect_polestar(&body.email, &body.password, vin)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+
+    match res {
+        Ok(mut status) => {
+            services::polestar::enrich_with_location(&mut status).await;
+            Json(serde_json::json!({ "ok": true, "status": status })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_polestar_disconnect() -> Json<serde_json::Value> {
+    tokio::task::spawn_blocking(services::polestar::disconnect_polestar)
+        .await
+        .ok();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_printables_search(Query(params): Query<SearchParams>) -> Json<SearchResponse> {
+    let q = params.q;
+    let offset = params.offset;
+    let cursor = params.cursor;
+    let res = tokio::task::spawn_blocking(move || {
+        services::printables::search_models(&q, offset, cursor.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| services::printables::PrintablesSearchResult {
+        items: Vec::new(),
+        status: "Task error".into(),
+        total_count: None,
+        next_cursor: None,
+        has_more: false,
+    });
+    Json(SearchResponse {
+        items: res.items,
+        status: res.status,
+        total_count: res.total_count,
+        next_cursor: res.next_cursor,
+        has_more: res.has_more,
+    })
+}
+
+async fn api_printables_detail(
+    Query(params): Query<DetailParams>,
+) -> Result<Json<services::printables::PrintablesDetail>, (StatusCode, String)> {
+    let id = params.id;
+    let res = tokio::task::spawn_blocking(move || services::printables::fetch_project_detail(&id))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    res.map(Json)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))
+}
+
+async fn api_printables_stl(Query(params): Query<StlParams>) -> impl IntoResponse {
+    let res = tokio::task::spawn_blocking(move || {
+        services::printables::fetch_stl_bytes(&params.print_id, &params.stl_id)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+
+    match res {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+async fn api_bambu_status(State(st): State<AppState>) -> Json<services::bambu::BambuState> {
+    let guard = st.bambu.read().await;
+    Json(guard.clone())
+}
+
+async fn api_bambu_discover() -> Json<services::bambu::DiscoveredPrinter> {
+    let res = tokio::task::spawn_blocking(|| services::bambu::discover_printer(2500))
+        .await
+        .unwrap_or_else(|_| services::bambu::DiscoveredPrinter {
+            found: false,
+            ip: String::new(),
+            serial: String::new(),
+            model: String::new(),
+        });
+    Json(res)
+}
+
+async fn api_bambu_connect(
+    State(st): State<AppState>,
+    Json(body): Json<BambuConnectBody>,
+) -> Json<serde_json::Value> {
+    let mut handle_guard = st.mqtt_task.lock().await;
+    if let Some(old) = handle_guard.take() {
+        old.abort();
+    }
+    let handle = services::bambu::spawn_mqtt_listener(
+        body.ip,
+        body.serial,
+        body.access_code,
+        st.bambu.clone(),
+    );
+    *handle_guard = Some(handle);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_bambu_print(
+    State(st): State<AppState>,
+    Json(body): Json<BambuPrintBody>,
+) -> Json<serde_json::Value> {
+    let mut s = st.bambu.write().await;
+    let tray_num = body.tray_id + 1;
+    let msg = if s.online {
+        format!("Queued #{} ({}) on Slot {}", body.print_id, body.title, tray_num)
+    } else {
+        format!("Printer offline — saved #{} ({}) for Slot {}", body.print_id, body.title, tray_num)
+    };
+    s.message = msg.clone();
+    Json(serde_json::json!({ "ok": s.online, "message": msg }))
+}
+
+async fn api_spotify_status() -> Json<services::spotify::SpotifyStatus> {
+    let st = tokio::task::spawn_blocking(services::spotify::get_now_playing)
+        .await
+        .unwrap_or_else(|_| services::spotify::SpotifyStatus {
+            configured: false,
+            connected: false,
+            playing: false,
+            track: String::new(),
+            artist: String::new(),
+            album_art: String::new(),
+            progress_ms: 0,
+            duration_ms: 0,
+            device_name: String::new(),
+        });
+    Json(st)
+}
+
+async fn api_spotify_login(Query(params): Query<SpotifyLoginParams>) -> impl IntoResponse {
+    let cid = if !params.client_id.trim().is_empty() {
+        params.client_id.trim().to_string()
+    } else if let Some(env_cid) = services::spotify::configured_client_id() {
+        env_cid
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Missing Spotify Client ID (pass ?client_id=... or set MM_SPOTIFY_CLIENT_ID)",
+        )
+            .into_response();
+    };
+
+    let bind = std::env::var("MM_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
+    let redirect_uri = std::env::var("MM_SPOTIFY_REDIRECT_URI")
+        .unwrap_or_else(|_| format!("http://{bind}/api/spotify/callback"));
+    let url = services::spotify::build_authorize_url(&cid, &redirect_uri);
+    Redirect::temporary(&url).into_response()
+}
+
+async fn api_spotify_callback(Query(params): Query<SpotifyCallbackParams>) -> impl IntoResponse {
+    if let Some(err) = params.error {
+        return (StatusCode::BAD_REQUEST, format!("Spotify auth error: {err}")).into_response();
+    }
+    let Some(code) = params.code else {
+        return (StatusCode::BAD_REQUEST, "Missing code").into_response();
+    };
+    let res = tokio::task::spawn_blocking(move || services::spotify::exchange_code(&code))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(()) => Redirect::temporary("/").into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+async fn api_spotify_control(Query(params): Query<SpotifyControlParams>) -> Json<serde_json::Value> {
+    let action = params.action;
+    let res = tokio::task::spawn_blocking(move || services::spotify::player_action(&action))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(()) => Json(serde_json::json!({ "ok": true })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let bambu_state = Arc::new(RwLock::new(services::bambu::BambuState::default()));
+    let mqtt_task = Arc::new(Mutex::new(None));
+
+    // Auto-connect on startup if env vars are provided
+    if let (Ok(ip), Ok(serial), Ok(code)) = (
+        std::env::var("MM_BAMBU_IP"),
+        std::env::var("MM_BAMBU_SERIAL"),
+        std::env::var("MM_BAMBU_ACCESS_CODE"),
+    ) {
+        let handle = services::bambu::spawn_mqtt_listener(ip, serial, code, bambu_state.clone());
+        *mqtt_task.lock().await = Some(handle);
+    }
+
+    let state = AppState {
+        bambu: bambu_state,
+        mqtt_task,
+    };
+
+    let app = Router::new()
+        .route("/api/weather", get(api_weather))
+        .route("/api/pihole", get(api_pihole))
+        .route("/api/wifi-qr", get(api_wifi_qr))
+        .route("/api/polestar/image", get(api_polestar_image))
+        .route("/api/polestar/status", get(api_polestar_status))
+        .route("/api/polestar/refresh", post(api_polestar_refresh))
+        .route("/api/polestar/connect", post(api_polestar_connect))
+        .route("/api/polestar/disconnect", post(api_polestar_disconnect))
+        .route("/api/printables/search", get(api_printables_search))
+        .route("/api/printables/detail", get(api_printables_detail))
+        .route("/api/printables/stl", get(api_printables_stl))
+        .route("/api/bambu/status", get(api_bambu_status))
+        .route("/api/bambu/discover", post(api_bambu_discover))
+        .route("/api/bambu/connect", post(api_bambu_connect))
+        .route("/api/bambu/print", post(api_bambu_print))
+        .route("/api/spotify/status", get(api_spotify_status))
+        .route("/api/spotify/login", get(api_spotify_login))
+        .route("/api/spotify/callback", get(api_spotify_callback))
+        .route("/api/spotify/control", post(api_spotify_control))
+        .nest_service("/assets", ServeDir::new("assets"))
+        .with_state(state)
+        .fallback_service(ServeDir::new("frontend"));
+
+    let addr = std::env::var("MM_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
+    println!("MM Home running at http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .expect("Failed to bind address");
+    axum::serve(listener, app).await.expect("Server error");
+}

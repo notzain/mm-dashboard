@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="midnight" data-orientation="landscape">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MM Home</title>
+  <link rel="stylesheet" href="/styles.css?v=18" />
+</head>
+<body>
+  <div id="app">
+    <!-- SCREEN 0: Customizable Widget Grid Home -->
+    <section id="screen-home" class="screen active">
+      <div id="weather-backdrop" class="weather-backdrop" data-kind="cloudy">
+        <div class="weather-layer layer-a"></div>
+        <div class="weather-layer layer-b"></div>
+      </div>
+
+      <!-- Edit Mode Toolbar (hidden unless editing) -->
+      <div id="edit-toolbar" class="edit-toolbar">
+        <div class="edit-toolbar-left">
+          <span class="edit-badge">Edit Grid</span>
+          <span class="muted" style="font-size:12px">Click &amp; drag empty slots to place a widget</span>
+        </div>
+        <div class="edit-toolbar-actions">
+          <button id="btn-rotate" class="pill-btn" onclick="toggleOrientation()">⟳ Landscape</button>
+          <button id="btn-theme" class="pill-btn" onclick="cycleTheme()">
+            <span class="accent-dot"></span>
+            <span id="theme-label">Theme: Midnight</span>
+          </button>
+          <button class="pill-btn" onclick="clearWidgets()">Clear</button>
+          <button class="pill-btn" onclick="resetPreset()">Reset Preset</button>
+          <button class="btn-primary" onclick="toggleEditMode(false)">Done</button>
+        </div>
+      </div>
+
+      <!-- Widget Picker Bar (shown when cells are selected in Edit Mode) -->
+      <div id="picker-bar" class="picker-bar">
+        <span id="sel-info" class="sel-info">Selected 1×1</span>
+        <div class="picker-buttons">
+          <button class="chip" onclick="placeSelectedWidget('clock')">+ Clock &amp; Date</button>
+          <button class="chip" onclick="placeSelectedWidget('weather')">+ Weather</button>
+          <button class="chip" onclick="placeSelectedWidget('polestar')">+ Polestar 2</button>
+          <button class="chip" onclick="placeSelectedWidget('spotify')">+ Spotify</button>
+          <button class="chip" onclick="placeSelectedWidget('bambu')">+ Bambu A1</button>
+          <button class="chip" onclick="placeSelectedWidget('pihole')">+ Pi-hole</button>
+          <button class="chip" onclick="placeSelectedWidget('calendar')">+ Calendar</button>
+          <button class="chip" onclick="placeSelectedWidget('wifi')">+ Wi-Fi QR</button>
+          <button class="chip" onclick="placeSelectedWidget('printables')">+ Printables</button>
+        </div>
+      </div>
+
+      <!-- Ambient Time + Weather + Date Hero (from previous Home Screen) -->
+      <div class="hero-ambient">
+        <div class="time-weather-row">
+          <div class="clock-wrap">
+            <span class="clock-hm" data-bind="hm">08:42</span>
+            <span class="clock-sec" data-bind="sec">00</span>
+          </div>
+          <div class="hero-divider"></div>
+          <button class="weather-block" onclick="loadWeather()" title="Click to refresh weather">
+            <div id="hero-weather-temp" class="weather-temp">--°C</div>
+            <div id="hero-weather-desc" class="weather-desc">Loading...</div>
+            <div id="hero-weather-wind" class="weather-wind">Wind -- km/h</div>
+          </button>
+        </div>
+        <div class="date-str" data-bind="date">Tuesday, November 24, 2026</div>
+      </div>
+
+      <!-- Main Widget Grid -->
+      <div id="widget-grid" class="widget-grid"></div>
+
+      <!-- Inconspicuous Auto-Hiding Corner Edit Button -->
+      <button id="corner-edit-btn" class="corner-edit-btn" onclick="toggleEditMode(true)" title="Customize Grid">
+        ⊞
+      </button>
+    </section>
+
+    <!-- SCREEN 1: Printables 3-Column Masonry Browser -->
+    <section id="screen-printables" class="screen">
+      <header class="sub-header">
+        <div class="sub-left">
+          <button class="btn-secondary" onclick="showScreen('home')">← Home</button>
+          <h2>Printables</h2>
+        </div>
+        <div class="sub-right">
+          <div class="grid-size-picker" role="group" aria-label="Grid columns">
+            <span class="muted" style="font-size:12px">Grid</span>
+            <button type="button" class="grid-size-btn" data-cols="auto" onclick="setPrintablesGridSize('auto')">Auto</button>
+            <button type="button" class="grid-size-btn" data-cols="2" onclick="setPrintablesGridSize('2')">2</button>
+            <button type="button" class="grid-size-btn" data-cols="3" onclick="setPrintablesGridSize('3')">3</button>
+            <button type="button" class="grid-size-btn" data-cols="4" onclick="setPrintablesGridSize('4')">4</button>
+            <button type="button" class="grid-size-btn" data-cols="5" onclick="setPrintablesGridSize('5')">5</button>
+          </div>
+          <div class="bambu-pill">Bambu A1: <span id="bambu-status">Offline</span></div>
+        </div>
+      </header>
+
+      <form class="search-bar" onsubmit="event.preventDefault(); searchPrintables();">
+        <input id="search-input" type="text" placeholder="Search Printables models (e.g. Pi 5 case, Gridfinity, Polestar)..." />
+        <button type="submit" class="btn-primary">Search</button>
+        <span id="search-status" class="status-badge">Ready</span>
+      </form>
+
+      <div class="chips">
+        <button class="chip" onclick="quickSearch('')">Trending</button>
+        <button class="chip" onclick="quickSearch('Raspberry Pi')">Raspberry Pi</button>
+        <button class="chip" onclick="quickSearch('Gridfinity')">Gridfinity</button>
+        <button class="chip" onclick="quickSearch('Polestar')">Polestar</button>
+        <button class="chip" onclick="quickSearch('Bambu A1')">Bambu A1</button>
+      </div>
+
+      <div class="grid-scroll">
+        <div id="printables-grid" class="masonry-grid"></div>
+        <div id="printables-sentinel" class="scroll-sentinel muted" style="display:none"></div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: Full-Screen Top-to-Bottom Project Detail -->
+    <section id="screen-detail" class="screen">
+      <header class="sub-header">
+        <button class="btn-secondary" onclick="showScreen('printables')">← Back to Grid</button>
+        <div class="detail-actions">
+          <span id="detail-stats" class="muted"></span>
+          <button id="btn-queue-print" class="btn-success">Print on Bambu A1</button>
+        </div>
+      </header>
+
+      <div class="detail-scroll">
+        <div class="detail-hero-photo">
+          <img id="detail-main-img" src="" alt="Project photo" referrerpolicy="no-referrer" />
+        </div>
+        <div id="detail-thumbs" class="thumb-strip"></div>
+
+        <div class="detail-meta-row">
+          <div class="detail-card">
+            <h1 id="detail-title">Loading...</h1>
+            <p id="detail-author" class="muted"></p>
+          </div>
+          <div class="detail-card">
+            <div class="label">INCLUDED FILES</div>
+            <div id="detail-stls" class="stl-list"></div>
+          </div>
+        </div>
+
+        <div class="detail-card">
+          <div class="label">DESCRIPTION</div>
+          <div id="detail-description" class="detail-desc"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODAL: Wi-Fi QR -->
+    <div id="modal-wifi" class="modal" onclick="closeModal('modal-wifi')">
+      <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="label">SCAN TO JOIN WI-FI</div>
+        <h3 id="wifi-ssid">HomeNet_5G</h3>
+        <div id="wifi-qr-box" class="qr-box"></div>
+        <button class="btn-secondary" onclick="closeModal('modal-wifi')">Close</button>
+      </div>
+    </div>
+
+    <!-- MODAL: Calendar -->
+    <div id="modal-calendar" class="modal" onclick="closeModal('modal-calendar')">
+      <div class="modal-card wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <h3>Today's Calendar</h3>
+          <button class="btn-secondary" onclick="closeModal('modal-calendar')">Close</button>
+        </div>
+        <div class="cal-list">
+          <div class="cal-item"><span class="cal-bar" style="background:#4f8cff"></span><span class="cal-time">09:30</span><span>Standup &amp; Sprint Sync</span></div>
+          <div class="cal-item"><span class="cal-bar" style="background:#34d399"></span><span class="cal-time">14:00</span><span>Dentist Appointment</span></div>
+          <div class="cal-item"><span class="cal-bar" style="background:#f59e0b"></span><span class="cal-time">17:30</span><span>Pickup Groceries</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Bambu Lab A1 Status & LAN Discovery -->
+    <div id="modal-bambu" class="modal" onclick="closeModal('modal-bambu')">
+      <div class="modal-card wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <h3 id="bambu-modal-model">Bambu Lab A1</h3>
+            <div id="bambu-modal-addr" class="muted" style="font-size:12px">Not configured</div>
+          </div>
+          <span id="bambu-online-badge" class="fit-badge warn">● Offline</span>
+        </div>
+
+        <div class="bambu-metrics">
+          <div class="bambu-metric">
+            <div class="label">NOZZLE</div>
+            <div id="bambu-nozzle" class="bambu-val">--°C</div>
+          </div>
+          <div class="bambu-metric">
+            <div class="label">HEATBED</div>
+            <div id="bambu-bed" class="bambu-val">--°C</div>
+          </div>
+          <div class="bambu-metric">
+            <div class="label">PROGRESS</div>
+            <div id="bambu-progress" class="bambu-val">Idle</div>
+          </div>
+        </div>
+
+        <div class="label">AMS LITE · LOADED FILAMENTS</div>
+        <div id="bambu-trays" class="tray-grid"></div>
+
+        <div class="bambu-connect-box">
+          <div class="modal-head">
+            <span style="font-size:12px;font-weight:600">LAN Auto-Detect (SSDP)</span>
+            <button class="btn-primary" onclick="discoverBambu()">Scan Network</button>
+          </div>
+          <div id="bambu-scan-msg" class="muted" style="font-size:12px">Click Scan Network to auto-detect your A1 on the LAN.</div>
+          <div class="bambu-inputs">
+            <input id="bambu-ip" type="text" placeholder="Printer IP (e.g. 192.168.1.42)" />
+            <input id="bambu-serial" type="text" placeholder="Serial Number" />
+            <input id="bambu-code" type="password" placeholder="8-digit Access Code" />
+          </div>
+          <div class="modal-head">
+            <button class="btn-secondary" onclick="closeModal('modal-bambu')">Close</button>
+            <button class="btn-success" onclick="connectBambu()">Connect LAN MQTT</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Print & Filament Picker -->
+    <div id="modal-print" class="modal" onclick="closeModal('modal-print')">
+      <div class="modal-card wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <div class="label">SEND TO BAMBU LAB A1</div>
+            <h3 id="print-modal-title">Model</h3>
+          </div>
+          <span id="print-online-badge" class="fit-badge warn">● Offline</span>
+        </div>
+
+        <div class="label">SELECT FILAMENT SLOT</div>
+        <div id="print-slot-list" class="slot-list"></div>
+
+        <div class="modal-head">
+          <button class="btn-secondary" onclick="closeModal('modal-print')">Cancel</button>
+          <button id="btn-confirm-print" class="btn-success" onclick="confirmBambuPrint()">Start Print on A1</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: 3D STL Build Plate Viewer -->
+    <div id="modal-stl" class="modal" onclick="closeModal('modal-stl')">
+      <div class="modal-card xwide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <h3 id="stl-modal-title">3D Preview</h3>
+            <div class="muted" style="font-size:11px">Bambu Lab A1 · 256 × 256 × 256 mm build volume</div>
+          </div>
+          <div class="detail-actions">
+            <span id="stl-fit-badge" class="fit-badge">Loading...</span>
+            <button class="btn-secondary" onclick="closeModal('modal-stl')">Close</button>
+          </div>
+        </div>
+        <canvas id="stl-canvas" class="stl-canvas"></canvas>
+        <div class="muted" style="font-size:11px">Drag to orbit · Scroll to zoom</div>
+      </div>
+    </div>
+
+    <!-- MODAL: Polestar ID Connection -->
+    <div id="modal-polestar" class="modal" onclick="closeModal('modal-polestar')">
+      <div class="modal-card wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <div class="label">POLESTAR ID TELEMETRY</div>
+            <h3 id="polestar-modal-title">Polestar 2</h3>
+          </div>
+          <span id="polestar-online-badge" class="fit-badge warn">● Demo</span>
+        </div>
+
+        <div id="polestar-modal-details" class="muted" style="font-size:12px"></div>
+
+        <div id="polestar-cached-box" class="bambu-connect-box" style="display:none">
+          <div id="polestar-cached-msg" class="muted" style="font-size:12px">Cached OAuth session found.</div>
+          <div class="modal-head">
+            <button class="btn-secondary" onclick="disconnectPolestar()">Clear Session</button>
+            <button class="btn-success" onclick="refreshPolestar()">Retry with Cached Token</button>
+          </div>
+        </div>
+
+        <div id="polestar-connect-form" class="bambu-connect-box">
+          <div class="bambu-inputs polestar-inputs">
+            <input id="polestar-email" type="email" placeholder="Polestar ID Email" />
+            <input id="polestar-password" type="password" placeholder="Polestar ID Password" />
+            <input id="polestar-vin" type="text" placeholder="VIN (optional — auto-detects first car)" />
+          </div>
+          <div id="polestar-connect-msg" class="muted" style="font-size:12px">Sign in with your Polestar ID (or set MM_POLESTAR_EMAIL / MM_POLESTAR_PASSWORD).</div>
+          <div class="modal-head">
+            <button class="btn-secondary" onclick="closeModal('modal-polestar')">Close</button>
+            <button class="btn-success" onclick="connectPolestar()">Connect Polestar</button>
+          </div>
+        </div>
+
+        <div id="polestar-connected-actions" class="modal-head" style="display:none">
+          <button class="btn-secondary" onclick="disconnectPolestar()">Disconnect</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn-secondary" onclick="refreshPolestar()">Refresh</button>
+            <button class="btn-secondary" onclick="closeModal('modal-polestar')">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Polestar In-Frame Map -->
+    <div id="modal-polestar-map" class="modal" onclick="closeModal('modal-polestar-map')">
+      <div class="modal-card xwide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <div class="label">VEHICLE LOCATION</div>
+            <h3 id="polestar-map-title">Polestar 2</h3>
+            <div id="polestar-map-coords" class="muted" style="font-size:11px"></div>
+          </div>
+          <button class="btn-secondary" onclick="closeModal('modal-polestar-map')">Close</button>
+        </div>
+        <iframe
+          id="polestar-map-frame"
+          style="width:100%;height:440px;border:1px solid var(--border);border-radius:12px;background:#14171f"
+          loading="lazy"
+          referrerpolicy="no-referrer-when-downgrade"
+        ></iframe>
+      </div>
+    </div>
+  </div>
+
+  <script src="/polestar_3d.js?v=18"></script>
+  <script src="/stl_viewer.js?v=18"></script>
+  <script src="/app.js?v=18"></script>
+</body>
+</html>
