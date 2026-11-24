@@ -71,9 +71,18 @@ let liveData = {
   printQueueMsg: "Idle",
 };
 
+function getIsoWeek(d) {
+  const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+}
+
 function updateClockData() {
   const now = new Date();
-  liveData.hm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const h = now.getHours();
+  liveData.hm = `${String(h).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   liveData.sec = String(now.getSeconds()).padStart(2, "0");
   liveData.date = now.toLocaleDateString("en-US", {
     weekday: "long",
@@ -84,9 +93,30 @@ function updateClockData() {
   document.querySelectorAll("[data-bind='hm']").forEach((el) => (el.textContent = liveData.hm));
   document.querySelectorAll("[data-bind='sec']").forEach((el) => (el.textContent = liveData.sec));
   document.querySelectorAll("[data-bind='date']").forEach((el) => (el.textContent = liveData.date));
+
+  const greetEl = document.getElementById("hero-greeting");
+  if (greetEl) {
+    const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+    greetEl.textContent = `${part} · Stockholm`;
+  }
+  const weekEl = document.getElementById("hero-week");
+  if (weekEl) weekEl.textContent = `${now.getFullYear()} · Week ${getIsoWeek(now)}`;
 }
 updateClockData();
 setInterval(updateClockData, 1000);
+
+function weatherIconSvg(kind) {
+  if (kind === "clear") {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z"/></svg>`;
+  }
+  if (kind === "rain" || kind === "storm") {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15zm5.25 3.75l-1 2.25m4.5-2.25l-1 2.25m4.5-2.25l-1 2.25"/></svg>`;
+  }
+  if (kind === "snow") {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18m-6-4l12-10M6 7l12 10"/></svg>`;
+  }
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z"/></svg>`;
+}
 
 async function loadWeather() {
   try {
@@ -96,9 +126,11 @@ async function loadWeather() {
     const ht = document.getElementById("hero-weather-temp");
     const hd = document.getElementById("hero-weather-desc");
     const hw = document.getElementById("hero-weather-wind");
+    const hi = document.getElementById("hero-weather-icon");
     if (ht) ht.textContent = liveData.weather.temp_c;
-    if (hd) hd.textContent = `${liveData.weather.description} · Stockholm`;
-    if (hw) hw.textContent = `Wind ${liveData.weather.wind_kmh}`;
+    if (hd) hd.textContent = liveData.weather.description;
+    if (hw) hw.textContent = `Wind ${liveData.weather.wind_kmh} · Stockholm`;
+    if (hi) hi.innerHTML = weatherIconSvg(liveData.weather.kind);
     refreshWidgetsOfType("weather");
   } catch (e) {}
 }
@@ -135,13 +167,41 @@ async function loadBambuStatus() {
   } catch (e) {}
 }
 
+let spotifyAnchorMs = 0;
+let spotifyAnchorAt = 0;
+
+function getSpotifyProgressMs() {
+  const sp = liveData.spotify;
+  if (!sp || !sp.connected) return 0;
+  const dur = sp.duration_ms || 0;
+  if (!sp.playing) return Math.min(dur || Infinity, spotifyAnchorMs);
+  const elapsed = Math.max(0, performance.now() - spotifyAnchorAt);
+  return dur > 0 ? Math.min(dur, spotifyAnchorMs + elapsed) : spotifyAnchorMs + elapsed;
+}
+
 async function loadSpotifyStatus() {
   try {
+    const t0 = performance.now();
     const res = await fetch("/api/spotify/status");
-    liveData.spotify = await res.json();
+    const next = await res.json();
+    const rtt = performance.now() - t0;
+    liveData.spotify = next;
+    if (!spotifyScrubbing) {
+      spotifyAnchorMs = (next.progress_ms || 0) + (next.playing ? Math.min(600, rtt * 0.5) : 0);
+      spotifyAnchorAt = performance.now();
+    }
     refreshWidgetsOfType("spotify");
+    syncDiscoScreen();
   } catch (e) {}
 }
+
+setInterval(() => {
+  const sp = liveData.spotify;
+  if (!sp || !sp.connected || !sp.playing || spotifyScrubbing) return;
+  const pos = getSpotifyProgressMs();
+  sp.progress_ms = pos;
+  syncSpotifyScrubberUi(pos, sp.duration_ms || 0);
+}, 200);
 
 let lastPolestarSig = "";
 async function loadPolestarStatus() {
@@ -420,9 +480,10 @@ function populateWidgetContent(tile, w) {
           `<button class="swatch ${liveData.polestarColor === c.name ? "active" : ""}" style="background:${c.hex}" title="${c.name}" onclick="event.stopPropagation(); setPolestarColor('${c.name}')"></button>`
       )
       .join("");
+    const socPct = connected && ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : 78;
     tile.innerHTML = `
       ${header(title, `<button class="charge-badge" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
-      <div class="w-polestar-img"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
+      <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
       <div class="polestar-colors" style="margin-top:8px">
         <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
         <div class="swatches">${swatches}</div>
@@ -431,6 +492,7 @@ function populateWidgetContent(tile, w) {
         <strong>${escapeHtml(socText)}</strong>
         <span class="muted">${escapeHtml(rangeStr)}${locHtml}</span>
       </div>
+      <div class="soc-bar-track"><div class="soc-bar-fill" style="width:${socPct}%"></div></div>
     `;
     const canvas = tile.querySelector(".polestar-3d-canvas");
     if (canvas && window.Polestar3DViewer) {
@@ -453,8 +515,13 @@ function populateWidgetContent(tile, w) {
       `;
     } else {
       const pct = sp.duration_ms > 0 ? Math.min(100, (sp.progress_ms / sp.duration_ms) * 100) : 0;
+      const eqHtml = `<span class="spotify-eq ${sp.playing ? "" : "paused"}" aria-hidden="true"><span></span><span></span><span></span><span></span></span>`;
+      const nextHtml = sp.next_track
+        ? `<span class="spotify-next-up">Next: ${escapeHtml(sp.next_track)}${sp.next_artist ? " · " + escapeHtml(sp.next_artist) : ""}</span>`
+        : "";
       tile.innerHTML = `
-        ${header("SPOTIFY", `<span class="muted" style="font-size:11px">${escapeHtml(sp.device_name || "")}</span>`)}
+        <div class="spotify-ambient-tint"></div>
+        ${header(`SPOTIFY ${eqHtml}`, `${nextHtml}<span class="muted" style="font-size:11px">${escapeHtml(sp.device_name || "")}</span><button class="chip" style="padding:3px 9px;font-size:12px" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>`)}
         <div class="spotify-player">
           <div class="spotify-left">
             ${sp.album_art ? `<img class="spotify-art" src="${sp.album_art}" alt="" />` : ""}
@@ -464,8 +531,22 @@ function populateWidgetContent(tile, w) {
                 <span class="spotify-track">${escapeHtml(sp.track || "Nothing playing")}</span>
                 <span class="muted spotify-artist">${sp.artist ? "· " + escapeHtml(sp.artist) : ""}</span>
               </div>
-              <div class="spotify-progress-track"><div class="spotify-progress-fill" style="width:${pct}%"></div></div>
-              <div class="spotify-time-row"><span>${fmtMs(sp.progress_ms)} / ${fmtMs(sp.duration_ms)}</span></div>
+              <input
+                type="range"
+                class="spotify-scrubber"
+                min="0"
+                max="${Math.max(1, sp.duration_ms || 0)}"
+                value="${Math.min(sp.progress_ms || 0, Math.max(1, sp.duration_ms || 0))}"
+                style="--pct:${pct.toFixed(1)}%"
+                onclick="event.stopPropagation()"
+                onmousedown="event.stopPropagation()"
+                oninput="event.stopPropagation(); onSpotifyScrubInput(this)"
+                onchange="event.stopPropagation(); onSpotifyScrubCommit(this)"
+              />
+              <div class="spotify-time-row">
+                <span class="spotify-pos-time">${fmtMs(sp.progress_ms)}</span>
+                <span class="spotify-dur-time">${fmtMs(sp.duration_ms)}</span>
+              </div>
             </div>
           </div>
           <div class="spotify-controls">
@@ -479,21 +560,44 @@ function populateWidgetContent(tile, w) {
   } else if (w.type === "bambu") {
     const b = liveData.bambu;
     const online = b && b.online;
+    const printing = online && b.gcode_state === "RUNNING";
+    const pct = printing && b.progress_pct != null ? Math.max(0, Math.min(100, Number(b.progress_pct))) : 0;
     const statusText = online
-      ? (b.gcode_state === "RUNNING" ? `Printing ${b.progress_pct}%` : b.gcode_state)
+      ? (printing ? `Printing ${pct}%` : b.gcode_state)
       : "Offline";
+    const trays = (online && Array.isArray(b.trays) && b.trays.length)
+      ? b.trays.slice(0, 4).map((t) => `<span class="bambu-ams-dot" style="background:${escapeHtml(t.color || "#64748b")}" title="${escapeHtml(t.material || "Filament")}"></span>`).join("")
+      : `<span class="bambu-ams-dot" style="background:#fb923c"></span><span class="bambu-ams-dot" style="background:#e2e8f0"></span><span class="bambu-ams-dot" style="background:#38bdf8"></span><span class="bambu-ams-dot" style="background:#334155"></span>`;
     tile.classList.add("clickable");
     tile.onclick = () => { if (!editMode) openBambuModal(); };
     tile.innerHTML = `
       ${header("BAMBU LAB A1", `<span class="fit-badge ${online ? "ok" : "warn"}">${online ? "● Online" : "● Offline"}</span>`)}
-      <div style="font-size:15px;font-weight:600">${escapeHtml(statusText)}</div>
-      <div class="muted" style="font-size:12px">${online ? `Nozzle ${b.nozzle_temp.toFixed(0)}°C · Bed ${b.bed_temp.toFixed(0)}°C` : "Tap to scan LAN & connect"}</div>
+      <div>
+        <div style="font-size:15px;font-weight:600">${escapeHtml(statusText)}</div>
+        ${printing ? `<div class="bambu-progress-track"><div class="bambu-progress-fill" style="width:${pct}%"></div></div>` : ""}
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+        <div class="bambu-ams-dots" title="AMS Lite">${trays}</div>
+        <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums">${online ? `${b.nozzle_temp.toFixed(0)}° / ${b.bed_temp.toFixed(0)}°` : "Tap to scan"}</div>
+      </div>
     `;
   } else if (w.type === "pihole") {
+    const rawPct = parseFloat(String(liveData.pihole.blocked_pct).replace("%", "")) || 0;
+    const clampedPct = Math.max(0, Math.min(100, rawPct));
+    const dashOffset = (88 * (1 - clampedPct / 100)).toFixed(1);
     tile.innerHTML = `
-      ${header("PI-HOLE DNS", `<span class="dot-online"></span>`)}
-      <div style="font-size:24px;font-weight:700;color:#34d399">${escapeHtml(liveData.pihole.blocked_pct)}</div>
-      <div class="muted" style="font-size:12px">${escapeHtml(liveData.pihole.total_queries)} DNS queries today</div>
+      ${header("PI-HOLE DNS", `<span class="live-dot"></span>`)}
+      <div class="pihole-ring-row">
+        <svg class="pihole-donut" viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r="14" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="4"></circle>
+          <circle cx="18" cy="18" r="14" fill="none" stroke="#34d399" stroke-width="4" stroke-dasharray="88" stroke-dashoffset="${dashOffset}" stroke-linecap="round"></circle>
+        </svg>
+        <div>
+          <div style="font-size:20px;font-weight:700;color:#34d399;line-height:1.1">${escapeHtml(liveData.pihole.blocked_pct)}</div>
+          <div class="muted" style="font-size:11px">Blocked</div>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums">${escapeHtml(liveData.pihole.total_queries)} queries today</div>
     `;
   } else if (w.type === "calendar") {
     tile.classList.add("clickable");
@@ -517,15 +621,20 @@ function populateWidgetContent(tile, w) {
     tile.classList.add("clickable");
     tile.onclick = () => { if (!editMode) showScreen("printables"); };
     tile.innerHTML = `
-      ${header("PRINTABLES")}
+      ${header("PRINTABLES", `<span class="link-accent" style="font-size:11px">Browse →</span>`)}
       <div style="display:flex;align-items:center;gap:12px">
-        <div class="dock-badge accent">3D</div>
-        <div>
+        <div class="printables-icon-box" aria-hidden="true">
+          <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
+        </div>
+        <div style="min-width:0">
           <div style="font-size:15px;font-weight:600">Browse 3D Models</div>
-          <div class="muted" style="font-size:12px">Search, 3D plate check &amp; print</div>
+          <div class="muted" style="font-size:12px">Gridfinity · Pi 5 · Polestar</div>
         </div>
       </div>
-      <div></div>
+      <div class="printables-tags">
+        <span class="mini-tag">STL 3D Preview</span>
+        <span class="mini-tag">1-Click Print</span>
+      </div>
     `;
   }
 }
@@ -1165,6 +1274,860 @@ function connectSpotify() {
 async function spotifyControl(action) {
   await fetch(`/api/spotify/control?action=${encodeURIComponent(action)}`, { method: "POST" });
   setTimeout(loadSpotifyStatus, 350);
+}
+
+let spotifyScrubbing = false;
+
+function syncSpotifyScrubberUi(posMs, durMs) {
+  const pct = durMs > 0 ? Math.min(100, (posMs / durMs) * 100) : 0;
+  document.querySelectorAll(".spotify-scrubber, .disco-scrubber").forEach((el) => {
+    el.max = Math.max(1, durMs || 1);
+    el.value = Math.min(posMs, el.max);
+    el.style.setProperty("--pct", `${pct.toFixed(1)}%`);
+  });
+  document.querySelectorAll(".spotify-pos-time").forEach((el) => {
+    el.textContent = fmtMs(posMs);
+  });
+  document.querySelectorAll(".spotify-dur-time").forEach((el) => {
+    el.textContent = fmtMs(durMs);
+  });
+  updateActiveKaraokeLine(posMs);
+}
+
+function onSpotifyScrubInput(input) {
+  spotifyScrubbing = true;
+  const pos = Number(input.value) || 0;
+  const dur = Number(input.max) || 1;
+  syncSpotifyScrubberUi(pos, dur);
+}
+
+async function onSpotifyScrubCommit(input) {
+  const pos = Math.round(Number(input.value) || 0);
+  spotifyAnchorMs = pos;
+  spotifyAnchorAt = performance.now();
+  if (liveData.spotify) liveData.spotify.progress_ms = pos;
+  try {
+    await fetch(`/api/spotify/seek?position_ms=${pos}`, { method: "POST" });
+  } finally {
+    spotifyScrubbing = false;
+    setTimeout(loadSpotifyStatus, 350);
+  }
+}
+
+let spotifyPlaylistsCache = [];
+let selectedSpotifyPlaylist = null;
+let selectedSpotifyTracks = [];
+let spTracksNextOffset = null;
+let spTracksLoading = false;
+let spTracksMode = "playlist"; // "playlist" | "search"
+
+function reconnectSpotify() {
+  window.location.href = "/api/spotify/login";
+}
+
+function showSpotifyModalError(msg, allowReconnect = false) {
+  const errEl = document.getElementById("sp-modal-error");
+  const recBtn = document.getElementById("sp-reconnect-btn");
+  if (errEl) {
+    errEl.textContent = msg;
+    errEl.style.display = "block";
+  }
+  if (recBtn && allowReconnect) {
+    recBtn.style.display = "inline-flex";
+  }
+}
+
+async function openSpotifyPlaylistsModal() {
+  openModal("modal-spotify-playlists");
+  const devEl = document.getElementById("sp-modal-device");
+  const errEl = document.getElementById("sp-modal-error");
+  const recBtn = document.getElementById("sp-reconnect-btn");
+  const plList = document.getElementById("sp-pl-list");
+
+  const devName = liveData.spotify && liveData.spotify.device_name;
+  if (devEl) {
+    devEl.style.display = devName ? "inline-flex" : "none";
+    devEl.textContent = devName ? `● ${devName}` : "";
+  }
+  if (errEl) errEl.style.display = "none";
+  if (recBtn) recBtn.style.display = "inline-flex";
+  if (plList) plList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">Loading playlists...</div>`;
+
+  try {
+    const res = await fetch("/api/spotify/playlists");
+    const data = await res.json();
+    if (!data.ok) {
+      showSpotifyModalError(data.error || "Failed to load playlists.", true);
+      if (plList) plList.innerHTML = "";
+      return;
+    }
+    spotifyPlaylistsCache = data.playlists || [];
+    renderSpotifyPlaylists();
+    if (spotifyPlaylistsCache.length && !selectedSpotifyPlaylist) {
+      selectSpotifyPlaylist(spotifyPlaylistsCache[0].id);
+    }
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = "Failed to load playlists.";
+      errEl.style.display = "block";
+    }
+  }
+}
+
+function renderSpotifyPlaylists() {
+  const plList = document.getElementById("sp-pl-list");
+  if (!plList) return;
+  const q = (document.getElementById("sp-pl-search")?.value || "").toLowerCase().trim();
+  const filtered = spotifyPlaylistsCache.filter((p) => p.name.toLowerCase().includes(q));
+  if (!filtered.length) {
+    plList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No playlists found.</div>`;
+    return;
+  }
+  plList.innerHTML = filtered
+    .map((p) => {
+      const active = selectedSpotifyPlaylist && selectedSpotifyPlaylist.id === p.id;
+      const cover = p.image
+        ? `<img class="sp-pl-cover" src="${escapeHtml(p.image)}" alt="" />`
+        : `<div class="sp-pl-cover" style="display:flex;align-items:center;justify-content:center;color:#34d399;font-weight:700">♫</div>`;
+      return `
+        <button class="sp-pl-row ${active ? "active" : ""}" onclick="selectSpotifyPlaylist('${escapeHtml(p.id)}')">
+          ${cover}
+          <div style="min-width:0;flex:1">
+            <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.name)}</div>
+            <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.tracks_total} tracks · ${escapeHtml(p.owner)}</div>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+}
+
+async function selectSpotifyPlaylist(id) {
+  const pl = spotifyPlaylistsCache.find((p) => p.id === id);
+  if (!pl) return;
+  selectedSpotifyPlaylist = pl;
+  spTracksMode = "playlist";
+  selectedSpotifyTracks = [];
+  spTracksNextOffset = null;
+  spTracksLoading = false;
+  renderSpotifyPlaylists();
+
+  const coverEl = document.getElementById("sp-sel-cover");
+  const nameEl = document.getElementById("sp-sel-name");
+  const metaEl = document.getElementById("sp-sel-meta");
+  const playBtn = document.getElementById("sp-play-all-btn");
+  const filterWrap = document.getElementById("sp-pl-track-filter-wrap");
+  const filterInput = document.getElementById("sp-pl-track-filter");
+  const trackList = document.getElementById("sp-track-list");
+
+  if (coverEl) {
+    coverEl.src = pl.image || "";
+    coverEl.style.display = pl.image ? "block" : "none";
+  }
+  if (nameEl) nameEl.textContent = pl.name;
+  if (metaEl) metaEl.textContent = `${pl.tracks_total} tracks · ${pl.owner}`;
+  if (playBtn) playBtn.style.display = "inline-flex";
+  if (filterWrap) filterWrap.style.display = "block";
+  if (filterInput) filterInput.value = "";
+  if (trackList) {
+    trackList.scrollTop = 0;
+    trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">Loading tracks...</div>`;
+    trackList.onscroll = () => {
+      if (spTracksMode !== "playlist" || spTracksLoading || spTracksNextOffset === null) return;
+      if (trackList.scrollTop + trackList.clientHeight >= trackList.scrollHeight - 120) {
+        loadSpotifyPlaylistPage(pl.id, spTracksNextOffset, true);
+      }
+    };
+  }
+
+  await loadSpotifyPlaylistPage(id, 0, false);
+}
+
+async function loadSpotifyPlaylistPage(id, offset, append) {
+  const trackList = document.getElementById("sp-track-list");
+  if (!trackList) return;
+  spTracksLoading = true;
+  try {
+    const res = await fetch(`/api/spotify/playlist?id=${encodeURIComponent(id)}&offset=${offset}`);
+    const data = await res.json();
+    if (!data.ok) {
+      if (!append) {
+        showSpotifyModalError(data.error || "Failed to load tracks.", true);
+        trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">${escapeHtml(data.error || "Failed to load tracks.")}</div>`;
+      }
+      return;
+    }
+    const pageTracks = data.tracks || [];
+    selectedSpotifyTracks = append ? selectedSpotifyTracks.concat(pageTracks) : pageTracks;
+    spTracksNextOffset = typeof data.next_offset === "number" ? data.next_offset : null;
+
+    renderPlaylistTracks();
+  } catch (e) {
+    if (!append) {
+      trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">Failed to load tracks.</div>`;
+    }
+  } finally {
+    spTracksLoading = false;
+  }
+}
+
+function renderPlaylistTracks() {
+  const trackList = document.getElementById("sp-track-list");
+  if (!trackList || spTracksMode !== "playlist") return;
+  if (!selectedSpotifyTracks.length) {
+    trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No tracks in this playlist.</div>`;
+    return;
+  }
+  const q = (document.getElementById("sp-pl-track-filter")?.value || "").toLowerCase().trim();
+  const matches = selectedSpotifyTracks
+    .map((t, idx) => ({ t, idx }))
+    .filter(({ t }) => !q || t.name.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q));
+
+  if (!matches.length) {
+    trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No loaded tracks match "${escapeHtml(q)}".</div>`;
+    return;
+  }
+
+  let html = matches
+    .map(
+      ({ t, idx }) => `
+      <button class="sp-track-row" onclick="playSpotifyTrackAt(${idx})">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+          <span class="sp-track-num">${idx + 1}</span>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
+            <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.artist)}</div>
+          </div>
+        </div>
+        <span class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0">${fmtMs(t.duration_ms)}</span>
+      </button>
+    `
+    )
+    .join("");
+
+  if (spTracksNextOffset !== null) {
+    html += `<div class="sp-tracks-more muted" style="padding:10px;text-align:center;font-size:11px">Scroll for more (${selectedSpotifyTracks.length} loaded)...</div>`;
+  }
+  trackList.innerHTML = html;
+}
+
+async function searchSpotifySongs() {
+  const q = (document.getElementById("sp-song-query")?.value || "").trim();
+  if (!q) return;
+  spTracksMode = "search";
+  spTracksNextOffset = null;
+  const coverEl = document.getElementById("sp-sel-cover");
+  const nameEl = document.getElementById("sp-sel-name");
+  const metaEl = document.getElementById("sp-sel-meta");
+  const playBtn = document.getElementById("sp-play-all-btn");
+  const filterWrap = document.getElementById("sp-pl-track-filter-wrap");
+  const trackList = document.getElementById("sp-track-list");
+
+  if (coverEl) coverEl.style.display = "none";
+  if (nameEl) nameEl.textContent = `Global Search: "${q}"`;
+  if (metaEl) metaEl.textContent = "Spotify catalog";
+  if (playBtn) playBtn.style.display = "none";
+  if (filterWrap) filterWrap.style.display = "none";
+  if (trackList) {
+    trackList.scrollTop = 0;
+    trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">Searching Spotify...</div>`;
+  }
+
+  try {
+    const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    if (!data.ok) {
+      showSpotifyModalError(data.error || "Search failed.", false);
+      if (trackList) trackList.innerHTML = "";
+      return;
+    }
+    const tracks = data.tracks || [];
+    selectedSpotifyTracks = tracks;
+    if (metaEl) metaEl.textContent = `${tracks.length} results · Click any song to play`;
+    if (!tracks.length) {
+      trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No matching songs found.</div>`;
+      return;
+    }
+    trackList.innerHTML = tracks
+      .map(
+        (t, idx) => `
+        <button class="sp-track-row" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+            <span class="sp-track-num">${idx + 1}</span>
+            <div style="min-width:0;flex:1">
+              <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
+              <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.artist)}</div>
+            </div>
+          </div>
+          <span class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0">${fmtMs(t.duration_ms)}</span>
+        </button>
+      `
+      )
+      .join("");
+  } catch (e) {
+    if (trackList) trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">Search failed.</div>`;
+  }
+}
+
+async function playSingleTrack(uri) {
+  await sendSpotifyPlay({ uris: [uri] });
+}
+
+async function playSelectedPlaylist() {
+  if (!selectedSpotifyPlaylist) return;
+  if (selectedSpotifyPlaylist.uri === "__liked__") {
+    await playSpotifyTrackAt(0);
+  } else {
+    await sendSpotifyPlay({ context_uri: selectedSpotifyPlaylist.uri });
+  }
+}
+
+async function playSpotifyTrackAt(idx) {
+  const t = selectedSpotifyTracks[idx];
+  if (!t || !selectedSpotifyPlaylist) return;
+  if (selectedSpotifyPlaylist.uri === "__liked__") {
+    const windowUris = selectedSpotifyTracks.slice(idx, idx + 50).map((item) => item.uri);
+    await sendSpotifyPlay({ uris: windowUris });
+  } else {
+    await sendSpotifyPlay({ context_uri: selectedSpotifyPlaylist.uri, offset_uri: t.uri });
+  }
+}
+
+async function sendSpotifyPlay(payload) {
+  const errEl = document.getElementById("sp-modal-error");
+  if (errEl) errEl.style.display = "none";
+  try {
+    const res = await fetch("/api/spotify/play", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      showDiscoLibError(data.error || "Playback failed — make sure a Spotify device is active.");
+      if (errEl) {
+        errEl.textContent = data.error || "Playback failed — make sure a Spotify device is active.";
+        errEl.style.display = "block";
+      }
+      return;
+    }
+    setTimeout(loadSpotifyStatus, 450);
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = "Playback request failed.";
+      errEl.style.display = "block";
+    }
+  }
+}
+
+// --- Disco Mode & Synced Karaoke Lyrics ---
+let discoLyricsKey = "";
+let discoSyncedLines = [];
+let discoLastActiveIdx = -1;
+let discoLyricsOffsetMs = 0;
+
+function nudgeLyricsOffset(deltaMs) {
+  discoLyricsOffsetMs += deltaMs;
+  const el = document.getElementById("disco-offset-val");
+  if (el) {
+    const sec = (discoLyricsOffsetMs / 1000).toFixed(1);
+    el.textContent = discoLyricsOffsetMs > 0 ? `+${sec}s` : `${sec}s`;
+  }
+  discoLastActiveIdx = -1;
+  updateActiveKaraokeLine(getSpotifyProgressMs());
+}
+
+function openDiscoMode() {
+  showScreen("disco");
+  setDiscoView("lyrics");
+  syncDiscoScreen(true);
+}
+
+function setDiscoView(mode) {
+  ["lyrics", "queue", "library"].forEach((m) => {
+    const pane = document.getElementById(`disco-view-${m}`);
+    const tab = document.getElementById(`disco-tab-${m}`);
+    const active = m === mode;
+    if (pane) pane.style.display = active ? "flex" : "none";
+    if (tab) tab.classList.toggle("active", active);
+  });
+  if (mode === "library" && !spotifyPlaylistsCache.length) {
+    loadDiscoLibrary();
+  }
+}
+
+function showDiscoLibSub(sub) {
+  ["playlists", "tracks", "search"].forEach((s) => {
+    const el = document.getElementById(`disco-lib-${s}`);
+    if (el) el.style.display = s === sub ? (s === "playlists" ? "grid" : "flex") : "none";
+  });
+}
+
+function showDiscoLibError(msg) {
+  const box = document.getElementById("disco-lib-error");
+  const msgEl = document.getElementById("disco-lib-error-msg");
+  if (msgEl) msgEl.textContent = msg;
+  if (box) box.style.display = msg ? "flex" : "none";
+}
+
+async function loadDiscoLibrary() {
+  const grid = document.getElementById("disco-lib-playlists");
+  if (!grid) return;
+  showDiscoLibError("");
+  showDiscoLibSub("playlists");
+  grid.innerHTML = `<div class="muted" style="font-size:13px">Loading playlists...</div>`;
+  try {
+    const res = await fetch("/api/spotify/playlists");
+    const data = await res.json();
+    if (!data.ok) {
+      showDiscoLibError(data.error || "Failed to load playlists.");
+      grid.innerHTML = "";
+      return;
+    }
+    spotifyPlaylistsCache = data.playlists || [];
+    renderDiscoLibraryPlaylists();
+  } catch (e) {
+    showDiscoLibError("Failed to load playlists.");
+    grid.innerHTML = "";
+  }
+}
+
+function renderDiscoLibraryPlaylists() {
+  const grid = document.getElementById("disco-lib-playlists");
+  if (!grid) return;
+  if (!spotifyPlaylistsCache.length) {
+    grid.innerHTML = `<div class="muted" style="font-size:13px">No playlists found.</div>`;
+    return;
+  }
+  grid.innerHTML = spotifyPlaylistsCache
+    .map((p) => {
+      const cover = p.image
+        ? `<img class="disco-pl-cover" src="${escapeHtml(p.image)}" alt="" />`
+        : `<div class="disco-pl-cover" style="color:#34d399">${p.id === "__liked__" ? "♥" : "♫"}</div>`;
+      return `
+        <button class="disco-pl-card" onclick="openDiscoPlaylist('${escapeHtml(p.id)}')">
+          ${cover}
+          <div style="min-width:0;flex:1">
+            <div style="font-size:13px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.name)}</div>
+            <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.tracks_total} tracks</div>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+}
+
+async function openDiscoPlaylist(id) {
+  const pl = spotifyPlaylistsCache.find((p) => p.id === id);
+  if (!pl) return;
+  selectedSpotifyPlaylist = pl;
+  selectedSpotifyTracks = [];
+  spTracksNextOffset = null;
+  spTracksLoading = false;
+  showDiscoLibError("");
+  showDiscoLibSub("tracks");
+
+  const titleEl = document.getElementById("disco-pl-title");
+  const metaEl = document.getElementById("disco-pl-meta");
+  const filterEl = document.getElementById("disco-pl-filter");
+  const listEl = document.getElementById("disco-lib-track-list");
+
+  if (titleEl) titleEl.textContent = pl.name;
+  if (metaEl) metaEl.textContent = `${pl.tracks_total} tracks · ${pl.owner}`;
+  if (filterEl) filterEl.value = "";
+  if (listEl) {
+    listEl.scrollTop = 0;
+    listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">Loading tracks...</div>`;
+    listEl.onscroll = () => {
+      if (spTracksLoading || spTracksNextOffset === null) return;
+      if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 120) {
+        loadDiscoPlaylistPage(pl.id, spTracksNextOffset, true);
+      }
+    };
+  }
+  await loadDiscoPlaylistPage(id, 0, false);
+}
+
+async function loadDiscoPlaylistPage(id, offset, append) {
+  const listEl = document.getElementById("disco-lib-track-list");
+  if (!listEl) return;
+  spTracksLoading = true;
+  try {
+    const res = await fetch(`/api/spotify/playlist?id=${encodeURIComponent(id)}&offset=${offset}`);
+    const data = await res.json();
+    if (!data.ok) {
+      if (!append) {
+        showDiscoLibError(data.error || "Failed to load tracks.");
+        listEl.innerHTML = "";
+      }
+      return;
+    }
+    const pageTracks = data.tracks || [];
+    selectedSpotifyTracks = append ? selectedSpotifyTracks.concat(pageTracks) : pageTracks;
+    spTracksNextOffset = typeof data.next_offset === "number" ? data.next_offset : null;
+    renderDiscoPlaylistTracks();
+  } catch (e) {
+    if (!append) listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">Failed to load tracks.</div>`;
+  } finally {
+    spTracksLoading = false;
+  }
+}
+
+function renderDiscoPlaylistTracks() {
+  const listEl = document.getElementById("disco-lib-track-list");
+  if (!listEl) return;
+  if (!selectedSpotifyTracks.length) {
+    listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">No tracks</div>`;
+    return;
+  }
+  const q = (document.getElementById("disco-pl-filter")?.value || "").toLowerCase().trim();
+  const matches = selectedSpotifyTracks
+    .map((t, idx) => ({ t, idx }))
+    .filter(({ t }) => !q || t.name.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q));
+
+  if (!matches.length) {
+    listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">No matches</div>`;
+    return;
+  }
+
+  let html = matches
+    .map(
+      ({ t, idx }) => `
+      <button class="sp-track-row" onclick="playSpotifyTrackAt(${idx})">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+          <span class="sp-track-num">${idx + 1}</span>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:13px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
+            <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.artist)}</div>
+          </div>
+        </div>
+        <span class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0">${fmtMs(t.duration_ms)}</span>
+      </button>
+    `
+    )
+    .join("");
+  if (spTracksNextOffset !== null) {
+    html += `<div class="muted" style="padding:8px;text-align:center;font-size:11px">Loading more on scroll (${selectedSpotifyTracks.length})...</div>`;
+  }
+  listEl.innerHTML = html;
+}
+
+async function searchDiscoGlobal() {
+  const q = (document.getElementById("disco-global-query")?.value || "").trim();
+  if (!q) {
+    showDiscoLibSub("playlists");
+    return;
+  }
+  showDiscoLibError("");
+  showDiscoLibSub("search");
+  const titleEl = document.getElementById("disco-search-title");
+  const listEl = document.getElementById("disco-lib-search-list");
+  if (titleEl) titleEl.textContent = `"${q}"`;
+  if (listEl) listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">Searching...</div>`;
+
+  try {
+    const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    if (!data.ok) {
+      showDiscoLibError(data.error || "Search failed.");
+      if (listEl) listEl.innerHTML = "";
+      return;
+    }
+    const tracks = data.tracks || [];
+    if (!tracks.length) {
+      if (listEl) listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">No results</div>`;
+      return;
+    }
+    listEl.innerHTML = tracks
+      .map(
+        (t, idx) => `
+        <button class="sp-track-row" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+            <span class="sp-track-num">${idx + 1}</span>
+            <div style="min-width:0;flex:1">
+              <div style="font-size:13px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
+              <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.artist)}</div>
+            </div>
+          </div>
+          <span class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0">${fmtMs(t.duration_ms)}</span>
+        </button>
+      `
+      )
+      .join("");
+  } catch (e) {
+    if (listEl) listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">Search failed</div>`;
+  }
+}
+
+function toggleDiscoPlay() {
+  const playing = liveData.spotify && liveData.spotify.playing;
+  spotifyControl(playing ? "pause" : "play");
+}
+
+function parseLrc(lrcText) {
+  const lines = [];
+  const re = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)/;
+  for (const raw of lrcText.split(/\r?\n/)) {
+    const m = raw.match(re);
+    if (!m) continue;
+    const min = parseInt(m[1], 10);
+    const sec = parseInt(m[2], 10);
+    const fracStr = (m[3] || "0").padEnd(3, "0").slice(0, 3);
+    const ms = min * 60000 + sec * 1000 + parseInt(fracStr, 10);
+    const text = m[4].trim();
+    if (text) lines.push({ ms, text });
+  }
+  return lines.sort((a, b) => a.ms - b.ms);
+}
+
+let discoArtColorUrl = "";
+
+function applyDiscoCoverColors(artUrl) {
+  const screen = document.getElementById("screen-disco");
+  const bg = document.getElementById("disco-art-bg");
+  if (!screen) return;
+
+  if (bg) {
+    bg.style.backgroundImage = artUrl ? `url("${artUrl}")` : "none";
+    bg.style.opacity = artUrl ? "0.34" : "0";
+  }
+
+  if (!artUrl) {
+    screen.style.setProperty("--disco-c1", "#c026d3");
+    screen.style.setProperty("--disco-c2", "#4f46e5");
+    return;
+  }
+  if (artUrl === discoArtColorUrl) return;
+  discoArtColorUrl = artUrl;
+
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    try {
+      const c = document.createElement("canvas");
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, 16, 16);
+      const data = ctx.getImageData(0, 0, 16, 16).data;
+
+      const candidates = [];
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        const sat = max === 0 ? 0 : (max - min) / max;
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (luma > 30 && luma < 225) {
+          candidates.push({ r, g, b, score: sat * 2 + (luma > 60 ? 0.5 : 0) });
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      const c1 = candidates[0] || { r: 192, g: 38, b: 211 };
+      const c2 =
+        candidates.find(
+          (p) => Math.abs(p.r - c1.r) + Math.abs(p.g - c1.g) + Math.abs(p.b - c1.b) > 110
+        ) ||
+        candidates[Math.min(12, candidates.length - 1)] || { r: 79, g: 70, b: 229 };
+
+      screen.style.setProperty("--disco-c1", `rgb(${c1.r}, ${c1.g}, ${c1.b})`);
+      screen.style.setProperty("--disco-c2", `rgb(${c2.r}, ${c2.g}, ${c2.b})`);
+    } catch (e) {
+      screen.style.setProperty("--disco-c1", "#c026d3");
+      screen.style.setProperty("--disco-c2", "#4f46e5");
+    }
+  };
+  img.src = artUrl;
+}
+
+function syncDiscoScreen(force = false) {
+  const screen = document.getElementById("screen-disco");
+  if (!screen || (!screen.classList.contains("active") && !force)) return;
+
+  const sp = liveData.spotify;
+  screen.classList.toggle("is-playing", Boolean(sp && sp.playing));
+  const artEl = document.getElementById("disco-art");
+  const fbEl = document.getElementById("disco-art-fallback");
+  const trackEl = document.getElementById("disco-track");
+  const artistEl = document.getElementById("disco-artist");
+  const albumEl = document.getElementById("disco-album");
+  const devEl = document.getElementById("disco-device");
+  const playBtn = document.getElementById("disco-play-btn");
+
+  if (!sp || !sp.connected) {
+    if (trackEl) trackEl.textContent = "Spotify not connected";
+    if (artistEl) artistEl.textContent = "Connect Spotify from the home grid";
+    if (albumEl) albumEl.textContent = "";
+    return;
+  }
+
+  if (artEl && fbEl) {
+    if (sp.album_art) {
+      artEl.src = sp.album_art;
+      artEl.style.display = "block";
+      fbEl.style.display = "none";
+    } else {
+      artEl.style.display = "none";
+      fbEl.style.display = "flex";
+    }
+  }
+  applyDiscoCoverColors(sp.album_art || "");
+  if (trackEl) trackEl.textContent = sp.track || "Nothing playing";
+  if (artistEl) artistEl.textContent = sp.artist || "";
+  if (albumEl) albumEl.textContent = sp.album || "";
+  const sepEl = document.getElementById("disco-album-sep");
+  if (sepEl) sepEl.style.display = sp.artist && sp.album ? "inline" : "none";
+  if (devEl) devEl.textContent = sp.device_name ? `● ${sp.device_name}` : "● Spotify";
+  if (playBtn) playBtn.textContent = sp.playing ? "⏸" : "▶";
+
+  syncSpotifyScrubberUi(sp.progress_ms || 0, sp.duration_ms || 0);
+
+  const key = `${sp.track}|${sp.artist}|${sp.album}`;
+  if (key !== discoLyricsKey || force) {
+    discoLyricsKey = key;
+    loadDiscoLyrics(sp);
+    loadDiscoQueue();
+  }
+}
+
+async function loadDiscoLyrics(sp) {
+  const box = document.getElementById("disco-lyrics-box");
+  const nudge = document.getElementById("disco-sync-nudge");
+  if (!box) return;
+
+  discoSyncedLines = [];
+  discoLastActiveIdx = -1;
+  discoLyricsOffsetMs = 0;
+  const offVal = document.getElementById("disco-offset-val");
+  if (offVal) offVal.textContent = "0.0s";
+  if (nudge) nudge.style.display = "none";
+
+  if (!sp.track || sp.track === "Nothing playing") {
+    box.innerHTML = "";
+    return;
+  }
+
+  box.innerHTML = `<div class="muted" style="font-size:15px">Loading lyrics...</div>`;
+
+  try {
+    const qs = new URLSearchParams({
+      track: sp.track || "",
+      artist: sp.artist || "",
+      album: sp.album || "",
+      duration_ms: String(sp.duration_ms || 0),
+    });
+    const res = await fetch(`/api/spotify/lyrics?${qs.toString()}`);
+    const data = await res.json();
+    if (!data.ok) {
+      box.innerHTML = "";
+      return;
+    }
+
+    if (data.synced_lyrics) {
+      discoSyncedLines = parseLrc(data.synced_lyrics);
+      if (discoSyncedLines.length) {
+        if (nudge) nudge.style.display = "inline-flex";
+        box.innerHTML = discoSyncedLines
+          .map(
+            (l, idx) =>
+              `<button class="disco-lyric-line" data-idx="${idx}" onclick="seekDiscoTo(${l.ms})">${escapeHtml(l.text)}</button>`
+          )
+          .join("");
+        updateActiveKaraokeLine(getSpotifyProgressMs());
+        return;
+      }
+    }
+
+    if (data.plain_lyrics) {
+      box.innerHTML = `<div style="white-space:pre-wrap;font-size:17px;line-height:1.7;color:rgba(255,255,255,0.78)">${escapeHtml(data.plain_lyrics)}</div>`;
+      return;
+    }
+
+    box.innerHTML = `<div class="muted" style="font-size:15px">No lyrics available</div>`;
+  } catch (e) {
+    box.innerHTML = "";
+  }
+}
+
+function updateActiveKaraokeLine(posMs) {
+  if (!discoSyncedLines.length) return;
+  const screen = document.getElementById("screen-disco");
+  if (!screen || !screen.classList.contains("active")) return;
+
+  const targetMs = posMs + discoLyricsOffsetMs;
+  let activeIdx = 0;
+  for (let i = 0; i < discoSyncedLines.length; i++) {
+    if (targetMs >= discoSyncedLines[i].ms) activeIdx = i;
+    else break;
+  }
+  if (activeIdx === discoLastActiveIdx) return;
+  discoLastActiveIdx = activeIdx;
+
+  const lines = document.querySelectorAll("#disco-lyrics-box .disco-lyric-line");
+  lines.forEach((el, idx) => {
+    el.classList.toggle("active", idx === activeIdx);
+    el.classList.toggle("past", idx < activeIdx);
+  });
+  const activeEl = lines[activeIdx];
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+}
+
+async function seekDiscoTo(ms) {
+  spotifyAnchorMs = ms;
+  spotifyAnchorAt = performance.now();
+  if (liveData.spotify) liveData.spotify.progress_ms = ms;
+  syncSpotifyScrubberUi(ms, liveData.spotify?.duration_ms || 0);
+  await fetch(`/api/spotify/seek?position_ms=${ms}`, { method: "POST" });
+  setTimeout(loadSpotifyStatus, 350);
+}
+
+async function loadDiscoQueue() {
+  const list = document.getElementById("disco-queue-list");
+  if (!list) return;
+  list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">Loading queue...</div>`;
+  try {
+    const res = await fetch("/api/spotify/queue");
+    const data = await res.json();
+    if (!data.ok) {
+      list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">${escapeHtml(data.error || "Queue unavailable")}</div>`;
+      return;
+    }
+    const queue = data.queue || [];
+    const tabQueue = document.getElementById("disco-tab-queue");
+    const peek = document.getElementById("disco-next-peek");
+    if (tabQueue) tabQueue.textContent = queue.length ? `Up Next (${queue.length})` : "Up Next";
+    if (peek) {
+      if (queue.length) {
+        peek.style.display = "inline-flex";
+        peek.innerHTML = `<span style="opacity:0.55">UP NEXT</span> <strong style="color:#fff">${escapeHtml(queue[0].name)}</strong> · ${escapeHtml(queue[0].artist)} →`;
+      } else {
+        peek.style.display = "none";
+      }
+    }
+    if (!queue.length) {
+      list.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">Queue is empty</div>`;
+      return;
+    }
+    list.innerHTML = queue
+      .map(
+        (t, idx) => `
+        <button class="sp-track-row" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+            <span class="sp-track-num">${idx + 1}</span>
+            <div style="min-width:0;flex:1">
+              <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.name)}</div>
+              <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.artist)}</div>
+            </div>
+          </div>
+          <span class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0">${fmtMs(t.duration_ms)}</span>
+        </button>
+      `
+      )
+      .join("");
+  } catch (e) {
+    list.innerHTML = `<div class="muted" style="padding:8px;font-size:12px">Failed to load queue.</div>`;
+  }
 }
 
 function escapeHtml(str) {

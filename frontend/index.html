@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=18" />
+  <link rel="stylesheet" href="/styles.css?v=27" />
 </head>
 <body>
   <div id="app">
@@ -13,6 +13,11 @@
       <div id="weather-backdrop" class="weather-backdrop" data-kind="cloudy">
         <div class="weather-layer layer-a"></div>
         <div class="weather-layer layer-b"></div>
+      </div>
+      <div class="ambient-mesh" aria-hidden="true">
+        <div class="mesh-orb orb-a"></div>
+        <div class="mesh-orb orb-b"></div>
+        <div class="mesh-dots"></div>
       </div>
 
       <!-- Edit Mode Toolbar (hidden unless editing) -->
@@ -49,21 +54,42 @@
         </div>
       </div>
 
-      <!-- Ambient Time + Weather + Date Hero (from previous Home Screen) -->
+      <!-- Ambient Time + Weather + Date Hero -->
       <div class="hero-ambient">
-        <div class="time-weather-row">
-          <div class="clock-wrap">
-            <span class="clock-hm" data-bind="hm">08:42</span>
-            <span class="clock-sec" data-bind="sec">00</span>
+        <div class="hero-main">
+          <div class="hero-pills">
+            <span class="hero-pill">
+              <span class="live-dot"></span>
+              <span id="hero-greeting">Good afternoon · Stockholm</span>
+            </span>
+            <button class="hero-pill hero-pill-btn" onclick="openModal('modal-calendar')" title="Open Today's Calendar">
+              <span>Next:</span>
+              <strong>17:30</strong>
+              <span>Pickup Groceries</span>
+            </button>
           </div>
-          <div class="hero-divider"></div>
-          <button class="weather-block" onclick="loadWeather()" title="Click to refresh weather">
-            <div id="hero-weather-temp" class="weather-temp">--°C</div>
-            <div id="hero-weather-desc" class="weather-desc">Loading...</div>
-            <div id="hero-weather-wind" class="weather-wind">Wind -- km/h</div>
-          </button>
+          <div class="time-weather-row">
+            <div class="clock-wrap">
+              <span class="clock-hm" data-bind="hm">08:42</span>
+              <span class="clock-sec" data-bind="sec">00</span>
+            </div>
+            <div class="hero-divider"></div>
+            <button class="weather-block" onclick="loadWeather()" title="Click to refresh weather">
+              <div id="hero-weather-icon" class="weather-icon-badge" aria-hidden="true"></div>
+              <div class="weather-meta">
+                <div class="weather-top-line">
+                  <div id="hero-weather-temp" class="weather-temp">--°C</div>
+                  <div id="hero-weather-desc" class="weather-desc">Loading...</div>
+                </div>
+                <div id="hero-weather-wind" class="weather-wind">Wind -- km/h</div>
+              </div>
+            </button>
+          </div>
         </div>
-        <div class="date-str" data-bind="date">Tuesday, November 24, 2026</div>
+        <div class="hero-date-col">
+          <div class="date-str" data-bind="date">Tuesday, November 24, 2026</div>
+          <div id="hero-week" class="week-str">Week 48</div>
+        </div>
       </div>
 
       <!-- Main Widget Grid -->
@@ -147,6 +173,133 @@
           <div id="detail-description" class="detail-desc"></div>
         </div>
       </div>
+    </section>
+
+    <!-- SCREEN 3: Full-Screen Non-Scrollable Spotify Disco Mode -->
+    <section id="screen-disco" class="screen disco-screen">
+      <div class="disco-backdrop" aria-hidden="true">
+        <div id="disco-art-bg" class="disco-art-bg"></div>
+        <div class="disco-orb orb-1"></div>
+        <div class="disco-orb orb-2"></div>
+        <div class="disco-orb orb-3"></div>
+      </div>
+
+      <header class="disco-top-bar">
+        <div class="sub-left">
+          <button class="disco-pill-btn" onclick="showScreen('home')">← Home</button>
+          <span class="disco-mode-label">● Spotify</span>
+        </div>
+        <div class="sub-right">
+          <div class="disco-tabs" role="tablist">
+            <button id="disco-tab-lyrics" class="disco-tab active" onclick="setDiscoView('lyrics')">Lyrics</button>
+            <button id="disco-tab-queue" class="disco-tab" onclick="setDiscoView('queue')">Up Next</button>
+            <button id="disco-tab-library" class="disco-tab" onclick="setDiscoView('library')">Library</button>
+          </div>
+          <span id="disco-device" class="disco-pill-static">● Ready</span>
+        </div>
+      </header>
+
+      <main class="disco-stage">
+        <!-- Left Anchor: Floating Cover Art, Track, Scrubber & Controls -->
+        <div class="disco-anchor">
+          <div class="disco-art-wrap">
+            <img id="disco-art" src="" alt="Album art" style="display:none" />
+            <div id="disco-art-fallback" class="disco-art-fallback">♫</div>
+          </div>
+
+          <div class="disco-meta">
+            <h2 id="disco-track">Nothing playing</h2>
+            <div class="disco-sub">
+              <span id="disco-artist"></span>
+              <span id="disco-album-sep" style="display:none"> · </span>
+              <span id="disco-album" class="disco-album"></span>
+            </div>
+          </div>
+
+          <div class="disco-timeline">
+            <input
+              id="disco-scrubber"
+              type="range"
+              class="disco-scrubber"
+              min="0"
+              max="1"
+              value="0"
+              style="--pct:0%"
+              oninput="onSpotifyScrubInput(this)"
+              onchange="onSpotifyScrubCommit(this)"
+            />
+            <div class="spotify-time-row">
+              <span class="spotify-pos-time">0:00</span>
+              <span class="spotify-dur-time">0:00</span>
+            </div>
+          </div>
+
+          <div class="disco-controls">
+            <button class="disco-ctrl-btn" onclick="spotifyControl('prev')">⏮</button>
+            <button id="disco-play-btn" class="disco-ctrl-play" onclick="toggleDiscoPlay()">▶</button>
+            <button class="disco-ctrl-btn" onclick="spotifyControl('next')">⏭</button>
+          </div>
+        </div>
+
+        <!-- Right Stage: Floating Karaoke Lyrics OR Up Next OR Library -->
+        <div class="disco-right">
+          <div id="disco-view-lyrics" class="disco-right-pane">
+            <div id="disco-lyrics-box" class="disco-lyrics-box lyrics-mask no-scrollbar"></div>
+          </div>
+          <div id="disco-view-queue" class="disco-right-pane" style="display:none">
+            <div id="disco-queue-list" class="disco-queue-list no-scrollbar"></div>
+          </div>
+          <div id="disco-view-library" class="disco-right-pane disco-lib-pane" style="display:none">
+            <form class="disco-lib-search" onsubmit="event.preventDefault(); searchDiscoGlobal();">
+              <input id="disco-global-query" type="text" placeholder="Search any song on Spotify..." />
+              <button type="submit" class="disco-pill-btn">Search</button>
+            </form>
+            <div id="disco-lib-error" class="disco-lib-error" style="display:none">
+              <span id="disco-lib-error-msg"></span>
+              <button class="disco-pill-btn" onclick="reconnectSpotify()">Reconnect</button>
+            </div>
+
+            <!-- Sub-view 1: Playlists Grid -->
+            <div id="disco-lib-playlists" class="disco-lib-grid no-scrollbar"></div>
+
+            <!-- Sub-view 2: Selected Playlist Tracks + In-Playlist Filter -->
+            <div id="disco-lib-tracks" class="disco-lib-sub" style="display:none">
+              <div class="disco-lib-head">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <button class="disco-pill-btn" onclick="showDiscoLibSub('playlists')">← Playlists</button>
+                  <div style="min-width:0">
+                    <div id="disco-pl-title" style="font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+                    <div id="disco-pl-meta" class="muted" style="font-size:11px"></div>
+                  </div>
+                </div>
+                <button class="disco-pill-btn" style="background:rgba(52,211,153,0.2);color:#6ee7b7" onclick="playSelectedPlaylist()">▶ Play</button>
+              </div>
+              <input id="disco-pl-filter" class="disco-lib-filter" type="text" placeholder="Filter in playlist..." oninput="renderDiscoPlaylistTracks()" />
+              <div id="disco-lib-track-list" class="disco-queue-list no-scrollbar"></div>
+            </div>
+
+            <!-- Sub-view 3: Global Search Results -->
+            <div id="disco-lib-search" class="disco-lib-sub" style="display:none">
+              <div class="disco-lib-head">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <button class="disco-pill-btn" onclick="showDiscoLibSub('playlists')">← Playlists</button>
+                  <div id="disco-search-title" style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+                </div>
+              </div>
+              <div id="disco-lib-search-list" class="disco-queue-list no-scrollbar"></div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer class="disco-footer">
+        <button id="disco-next-peek" class="disco-next-peek" onclick="setDiscoView('queue')" style="display:none"></button>
+        <div id="disco-sync-nudge" class="disco-sync-nudge" style="display:none">
+          <button onclick="nudgeLyricsOffset(-500)" title="Lyrics earlier (-0.5s)">−</button>
+          <span id="disco-offset-val">0.0s</span>
+          <button onclick="nudgeLyricsOffset(500)" title="Lyrics later (+0.5s)">+</button>
+        </div>
+      </footer>
     </section>
 
     <!-- MODAL: Wi-Fi QR -->
@@ -305,6 +458,55 @@
       </div>
     </div>
 
+    <!-- MODAL: Spotify Playlist Browser -->
+    <div id="modal-spotify-playlists" class="modal" onclick="closeModal('modal-spotify-playlists')">
+      <div class="modal-card xwide sp-modal-card" onclick="event.stopPropagation()">
+        <div class="modal-head sp-modal-head">
+          <div style="display:flex;align-items:center;gap:10px">
+            <div class="sp-logo-badge">♫</div>
+            <div>
+              <div class="label">SPOTIFY LIBRARY</div>
+              <h3>Your Playlists</h3>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span id="sp-modal-device" class="hero-pill" style="display:none"></span>
+            <button id="sp-reconnect-btn" class="btn-secondary" style="display:none" onclick="reconnectSpotify()">Reconnect</button>
+            <button class="btn-secondary" onclick="closeModal('modal-spotify-playlists')">Close</button>
+          </div>
+        </div>
+
+        <div id="sp-modal-error" class="sp-modal-error" style="display:none"></div>
+
+        <div class="sp-modal-body">
+          <div class="sp-pl-pane">
+            <input id="sp-pl-search" type="text" placeholder="Filter playlists..." oninput="renderSpotifyPlaylists()" />
+            <div id="sp-pl-list" class="sp-pl-list"></div>
+          </div>
+          <div class="sp-tracks-pane">
+            <form class="sp-song-search" onsubmit="event.preventDefault(); searchSpotifySongs();">
+              <input id="sp-song-query" type="text" placeholder="Global search: any song or artist on Spotify..." />
+              <button type="submit" class="btn-primary" style="padding:6px 12px;font-size:12px">Search All</button>
+            </form>
+            <div id="sp-sel-head" class="sp-sel-head">
+              <div style="display:flex;align-items:center;gap:12px;min-width:0">
+                <img id="sp-sel-cover" class="sp-sel-cover" src="" alt="" style="display:none" />
+                <div style="min-width:0">
+                  <h4 id="sp-sel-name" style="font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Select a playlist</h4>
+                  <div id="sp-sel-meta" class="muted" style="font-size:12px"></div>
+                </div>
+              </div>
+              <button id="sp-play-all-btn" class="btn-success" style="display:none" onclick="playSelectedPlaylist()">▶ Play</button>
+            </div>
+            <div id="sp-pl-track-filter-wrap" class="sp-pl-track-filter-wrap" style="display:none">
+              <input id="sp-pl-track-filter" type="text" placeholder="Filter songs in this playlist..." oninput="renderPlaylistTracks()" />
+            </div>
+            <div id="sp-track-list" class="sp-track-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- MODAL: Polestar In-Frame Map -->
     <div id="modal-polestar-map" class="modal" onclick="closeModal('modal-polestar-map')">
       <div class="modal-card xwide" onclick="event.stopPropagation()">
@@ -326,8 +528,8 @@
     </div>
   </div>
 
-  <script src="/polestar_3d.js?v=18"></script>
-  <script src="/stl_viewer.js?v=18"></script>
-  <script src="/app.js?v=18"></script>
+  <script src="/polestar_3d.js?v=27"></script>
+  <script src="/stl_viewer.js?v=27"></script>
+  <script src="/app.js?v=27"></script>
 </body>
 </html>

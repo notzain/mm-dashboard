@@ -27,10 +27,13 @@ pub struct SpotifyStatus {
     pub playing: bool,
     pub track: String,
     pub artist: String,
+    pub album: String,
     pub album_art: String,
     pub progress_ms: u64,
     pub duration_ms: u64,
     pub device_name: String,
+    pub next_track: String,
+    pub next_artist: String,
 }
 
 fn pending_pkce() -> &'static Mutex<Option<PendingPkce>> {
@@ -90,7 +93,7 @@ pub fn build_authorize_url(client_id: &str, redirect_uri: &str) -> String {
         });
     }
 
-    let scopes = "user-read-playback-state%20user-modify-playback-state%20user-read-currently-playing";
+    let scopes = "user-read-playback-state%20user-modify-playback-state%20user-read-currently-playing%20playlist-read-private%20playlist-read-collaborative%20user-library-read";
     format!(
         "https://accounts.spotify.com/authorize?client_id={}&response_type=code&redirect_uri={}&code_challenge_method=S256&code_challenge={}&scope={}",
         url_encode(client_id),
@@ -178,10 +181,13 @@ pub fn get_now_playing() -> SpotifyStatus {
             playing: false,
             track: String::new(),
             artist: String::new(),
+            album: String::new(),
             album_art: String::new(),
             progress_ms: 0,
             duration_ms: 0,
             device_name: String::new(),
+            next_track: String::new(),
+            next_artist: String::new(),
         };
     };
 
@@ -197,10 +203,13 @@ pub fn get_now_playing() -> SpotifyStatus {
             playing: false,
             track: "Nothing playing".into(),
             artist: "Start playback on any Spotify device".into(),
+            album: String::new(),
             album_art: String::new(),
             progress_ms: 0,
             duration_ms: 0,
             device_name: String::new(),
+            next_track: String::new(),
+            next_artist: String::new(),
         },
         Ok(r) => {
             let val: serde_json::Value = match r.into_json() {
@@ -212,10 +221,13 @@ pub fn get_now_playing() -> SpotifyStatus {
                         playing: false,
                         track: "Nothing playing".into(),
                         artist: String::new(),
+                        album: String::new(),
                         album_art: String::new(),
                         progress_ms: 0,
                         duration_ms: 0,
                         device_name: String::new(),
+                        next_track: String::new(),
+                        next_artist: String::new(),
                     };
                 }
             };
@@ -235,6 +247,11 @@ pub fn get_now_playing() -> SpotifyStatus {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let album = val
+                .pointer("/item/album/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let album_art = val
                 .pointer("/item/album/images/1/url")
                 .or_else(|| val.pointer("/item/album/images/0/url"))
@@ -247,16 +264,37 @@ pub fn get_now_playing() -> SpotifyStatus {
                 .unwrap_or("")
                 .to_string();
 
+            let (next_track, next_artist) = ureq::get("https://api.spotify.com/v1/me/player/queue")
+                .set("Authorization", &format!("Bearer {token}"))
+                .timeout(std::time::Duration::from_secs(2))
+                .call()
+                .ok()
+                .and_then(|qr| qr.into_json::<serde_json::Value>().ok())
+                .and_then(|qv| {
+                    let first = qv.pointer("/queue/0")?;
+                    let nt = first.get("name")?.as_str()?.to_string();
+                    let na = first
+                        .pointer("/artists/0/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    Some((nt, na))
+                })
+                .unwrap_or_default();
+
             SpotifyStatus {
                 configured,
                 connected: true,
                 playing,
                 track,
                 artist,
+                album,
                 album_art,
                 progress_ms,
                 duration_ms,
                 device_name,
+                next_track,
+                next_artist,
             }
         }
         Err(_) => SpotifyStatus {
@@ -265,10 +303,13 @@ pub fn get_now_playing() -> SpotifyStatus {
             playing: false,
             track: String::new(),
             artist: String::new(),
+            album: String::new(),
             album_art: String::new(),
             progress_ms: 0,
             duration_ms: 0,
             device_name: String::new(),
+            next_track: String::new(),
+            next_artist: String::new(),
         },
     }
 }
@@ -290,6 +331,361 @@ pub fn player_action(action: &str) -> Result<(), String> {
         .call()
         .map(|_| ())
         .map_err(|e| format!("Spotify control error: {e}"))
+}
+
+pub fn seek_playback(position_ms: u64) -> Result<(), String> {
+    let token = valid_access_token().ok_or_else(|| "Not connected".to_string())?;
+    let url = format!("https://api.spotify.com/v1/me/player/seek?position_ms={position_ms}");
+    ureq::put(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Content-Length", "0")
+        .call()
+        .map(|_| ())
+        .map_err(|e| format!("Spotify seek error: {e}"))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SpotifyPlaylist {
+    pub id: String,
+    pub name: String,
+    pub owner: String,
+    pub image: String,
+    pub tracks_total: u64,
+    pub uri: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SpotifyTrack {
+    pub uri: String,
+    pub name: String,
+    pub artist: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PlaylistTracksPage {
+    pub tracks: Vec<SpotifyTrack>,
+    pub total: u64,
+    pub next_offset: Option<usize>,
+}
+
+fn parse_track_obj(t: &serde_json::Value) -> Option<SpotifyTrack> {
+    let uri = t.get("uri")?.as_str()?.to_string();
+    let name = t.get("name")?.as_str()?.to_string();
+    let artist = t
+        .pointer("/artists/0/name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let duration_ms = t.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+    Some(SpotifyTrack {
+        uri,
+        name,
+        artist,
+        duration_ms,
+    })
+}
+
+pub fn list_playlists() -> Result<Vec<SpotifyPlaylist>, String> {
+    let token = valid_access_token().ok_or_else(|| "Not connected".to_string())?;
+    let resp = ureq::get("https://api.spotify.com/v1/me/playlists?limit=50")
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(6))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(401 | 403, _) => {
+                "Missing playlist permissions — click Reconnect to grant access".to_string()
+            }
+            other => format!("Failed to fetch playlists: {other}"),
+        })?;
+
+    let val: serde_json::Value = resp.into_json().map_err(|e| format!("JSON error: {e}"))?;
+    let items = val
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut playlists: Vec<SpotifyPlaylist> = items
+        .into_iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?.to_string();
+            let name = item.get("name")?.as_str()?.to_string();
+            let uri = item.get("uri")?.as_str()?.to_string();
+            let owner = item
+                .pointer("/owner/display_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Spotify")
+                .to_string();
+            let image = item
+                .pointer("/images/0/url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tracks_total = item
+                .pointer("/tracks/total")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            Some(SpotifyPlaylist {
+                id,
+                name,
+                owner,
+                image,
+                tracks_total,
+                uri,
+            })
+        })
+        .collect();
+
+    let liked_total = ureq::get("https://api.spotify.com/v1/me/tracks?limit=1")
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(4))
+        .call()
+        .ok()
+        .and_then(|r| r.into_json::<serde_json::Value>().ok())
+        .and_then(|v| v.get("total").and_then(|t| t.as_u64()));
+
+    if let Some(total) = liked_total {
+        playlists.insert(
+            0,
+            SpotifyPlaylist {
+                id: "__liked__".to_string(),
+                name: "Liked Songs".to_string(),
+                owner: "Your Library".to_string(),
+                image: String::new(),
+                tracks_total: total,
+                uri: "__liked__".to_string(),
+            },
+        );
+    }
+
+    Ok(playlists)
+}
+
+pub fn get_playlist_tracks(playlist_id: &str, offset: usize) -> Result<PlaylistTracksPage, String> {
+    let token = valid_access_token().ok_or_else(|| "Not connected".to_string())?;
+    let url = if playlist_id == "__liked__" {
+        format!("https://api.spotify.com/v1/me/tracks?limit=50&offset={offset}")
+    } else {
+        format!(
+            "https://api.spotify.com/v1/playlists/{}/tracks?limit=50&offset={offset}",
+            url_encode(playlist_id)
+        )
+    };
+    let resp = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(6))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(401, _) => {
+                "Session expired — click Reconnect to sign in again".to_string()
+            }
+            ureq::Error::Status(403, _) => {
+                "Spotify restricts track listing on this playlist (e.g. algorithmic/editorial), but you can still click ▶ Play.".to_string()
+            }
+            other => format!("Failed to fetch tracks: {other}"),
+        })?;
+
+    let val: serde_json::Value = resp.into_json().map_err(|e| format!("JSON error: {e}"))?;
+    let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+    let has_next = val.get("next").and_then(|v| v.as_str()).is_some();
+    let items = val
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let tracks: Vec<SpotifyTrack> = items
+        .into_iter()
+        .filter_map(|entry| parse_track_obj(entry.get("track")?))
+        .collect();
+
+    let next_offset = if has_next && !tracks.is_empty() {
+        Some(offset + tracks.len())
+    } else {
+        None
+    };
+
+    Ok(PlaylistTracksPage {
+        tracks,
+        total,
+        next_offset,
+    })
+}
+
+pub fn search_tracks(query: &str) -> Result<Vec<SpotifyTrack>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let token = valid_access_token().ok_or_else(|| "Not connected".to_string())?;
+    let url = format!(
+        "https://api.spotify.com/v1/search?q={}&type=track&limit=30",
+        url_encode(q)
+    );
+    let resp = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(6))
+        .call()
+        .map_err(|e| format!("Spotify search error: {e}"))?;
+
+    let val: serde_json::Value = resp.into_json().map_err(|e| format!("JSON error: {e}"))?;
+    let items = val
+        .pointer("/tracks/items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(items.iter().filter_map(parse_track_obj).collect())
+}
+
+fn first_available_device_id(token: &str) -> Option<String> {
+    let resp = ureq::get("https://api.spotify.com/v1/me/player/devices")
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(4))
+        .call()
+        .ok()?;
+    let val: serde_json::Value = resp.into_json().ok()?;
+    let devices = val.get("devices")?.as_array()?;
+    let active = devices
+        .iter()
+        .find(|d| d.get("is_active").and_then(|v| v.as_bool()) == Some(true))
+        .or_else(|| devices.first())?;
+    active.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+pub fn play_context(
+    context_uri: &str,
+    offset_uri: Option<&str>,
+    uris: Option<&[String]>,
+) -> Result<(), String> {
+    let token = valid_access_token().ok_or_else(|| "Not connected".to_string())?;
+    let mut body = if let Some(list) = uris.filter(|u| !u.is_empty()) {
+        serde_json::json!({ "uris": list })
+    } else {
+        serde_json::json!({ "context_uri": context_uri })
+    };
+    if let Some(track_uri) = offset_uri.filter(|s| !s.is_empty()) {
+        body["offset"] = serde_json::json!({ "uri": track_uri });
+    }
+
+    let send_play = |device_id: Option<&str>| {
+        let url = match device_id {
+            Some(id) => format!(
+                "https://api.spotify.com/v1/me/player/play?device_id={}",
+                url_encode(id)
+            ),
+            None => "https://api.spotify.com/v1/me/player/play".to_string(),
+        };
+        ureq::put(&url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(body.clone())
+    };
+
+    match send_play(None) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(404, _)) => {
+            if let Some(dev_id) = first_available_device_id(&token) {
+                send_play(Some(&dev_id))
+                    .map(|_| ())
+                    .map_err(|e| format!("Spotify play error: {e}"))
+            } else {
+                Err("No active Spotify device found — open Spotify on your phone, computer, or speaker first.".to_string())
+            }
+        }
+        Err(e) => Err(format!("Spotify play error: {e}")),
+    }
+}
+
+pub fn get_queue() -> Result<Vec<SpotifyTrack>, String> {
+    let token = valid_access_token().ok_or_else(|| "Not connected".to_string())?;
+    let resp = ureq::get("https://api.spotify.com/v1/me/player/queue")
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .call()
+        .map_err(|e| format!("Failed to fetch queue: {e}"))?;
+
+    let val: serde_json::Value = resp.into_json().map_err(|e| format!("JSON error: {e}"))?;
+    let queue = val
+        .get("queue")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(queue.iter().filter_map(parse_track_obj).take(30).collect())
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LyricsResult {
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
+}
+
+pub fn fetch_lyrics(
+    track: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Result<LyricsResult, String> {
+    if track.trim().is_empty() {
+        return Ok(LyricsResult {
+            synced_lyrics: None,
+            plain_lyrics: None,
+        });
+    }
+    let dur_s = duration_ms / 1000;
+    let url = format!(
+        "https://lrclib.net/api/get?artist_name={}&track_name={}&album_name={}&duration={}",
+        url_encode(artist),
+        url_encode(track),
+        url_encode(album),
+        dur_s
+    );
+    let mut val_opt = ureq::get(&url)
+        .set("User-Agent", "mm-dashboard/0.1")
+        .timeout(std::time::Duration::from_secs(5))
+        .call()
+        .ok()
+        .and_then(|r| r.into_json::<serde_json::Value>().ok());
+
+    if val_opt.is_none() {
+        let search_url = format!(
+            "https://lrclib.net/api/search?track_name={}&artist_name={}",
+            url_encode(track),
+            url_encode(artist)
+        );
+        if let Ok(r) = ureq::get(&search_url)
+            .set("User-Agent", "mm-dashboard/0.1")
+            .timeout(std::time::Duration::from_secs(5))
+            .call()
+        {
+            if let Ok(arr) = r.into_json::<Vec<serde_json::Value>>() {
+                val_opt = arr.into_iter().next();
+            }
+        }
+    }
+
+    if let Some(val) = val_opt {
+        let synced = val
+            .get("syncedLyrics")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+        let plain = val
+            .get("plainLyrics")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+        Ok(LyricsResult {
+            synced_lyrics: synced,
+            plain_lyrics: plain,
+        })
+    } else {
+        Ok(LyricsResult {
+            synced_lyrics: None,
+            plain_lyrics: None,
+        })
+    }
 }
 
 fn url_encode(s: &str) -> String {

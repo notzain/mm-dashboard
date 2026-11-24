@@ -80,6 +80,46 @@ struct SpotifyControlParams {
     action: String,
 }
 
+#[derive(Deserialize)]
+struct SpotifySeekParams {
+    position_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct SpotifyPlaylistParams {
+    id: String,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+struct SpotifySearchParams {
+    #[serde(default)]
+    q: String,
+}
+
+#[derive(Deserialize)]
+struct SpotifyLyricsParams {
+    #[serde(default)]
+    track: String,
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct SpotifyPlayBody {
+    #[serde(default)]
+    context_uri: String,
+    #[serde(default)]
+    offset_uri: Option<String>,
+    #[serde(default)]
+    uris: Option<Vec<String>>,
+}
+
 #[derive(Serialize)]
 struct WifiQrResponse {
     ssid: String,
@@ -307,10 +347,13 @@ async fn api_spotify_status() -> Json<services::spotify::SpotifyStatus> {
             playing: false,
             track: String::new(),
             artist: String::new(),
+            album: String::new(),
             album_art: String::new(),
             progress_ms: 0,
             duration_ms: 0,
             device_name: String::new(),
+            next_track: String::new(),
+            next_artist: String::new(),
         });
     Json(st)
 }
@@ -366,6 +409,111 @@ async fn api_spotify_control(Query(params): Query<SpotifyControlParams>) -> Json
     }
 }
 
+async fn api_spotify_seek(Query(params): Query<SpotifySeekParams>) -> Json<serde_json::Value> {
+    let pos = params.position_ms;
+    let res = tokio::task::spawn_blocking(move || services::spotify::seek_playback(pos))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(()) => Json(serde_json::json!({ "ok": true })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_playlists() -> Json<serde_json::Value> {
+    let res = tokio::task::spawn_blocking(services::spotify::list_playlists)
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(playlists) => Json(serde_json::json!({ "ok": true, "playlists": playlists })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_playlist_tracks(Query(params): Query<SpotifyPlaylistParams>) -> Json<serde_json::Value> {
+    let id = params.id;
+    let offset = params.offset;
+    let res = tokio::task::spawn_blocking(move || services::spotify::get_playlist_tracks(&id, offset))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(page) => Json(serde_json::json!({
+            "ok": true,
+            "tracks": page.tracks,
+            "total": page.total,
+            "next_offset": page.next_offset
+        })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_search(Query(params): Query<SpotifySearchParams>) -> Json<serde_json::Value> {
+    let q = params.q;
+    let res = tokio::task::spawn_blocking(move || services::spotify::search_tracks(&q))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(tracks) => Json(serde_json::json!({ "ok": true, "tracks": tracks })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_play(axum::Json(body): axum::Json<SpotifyPlayBody>) -> Json<serde_json::Value> {
+    let res = tokio::task::spawn_blocking(move || {
+        services::spotify::play_context(
+            &body.context_uri,
+            body.offset_uri.as_deref(),
+            body.uris.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+
+    match res {
+        Ok(()) => Json(serde_json::json!({ "ok": true })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_queue() -> Json<serde_json::Value> {
+    let res = tokio::task::spawn_blocking(services::spotify::get_queue)
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+
+    match res {
+        Ok(queue) => Json(serde_json::json!({ "ok": true, "queue": queue })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_spotify_lyrics(Query(params): Query<SpotifyLyricsParams>) -> Json<serde_json::Value> {
+    let res = tokio::task::spawn_blocking(move || {
+        services::spotify::fetch_lyrics(&params.track, &params.artist, &params.album, params.duration_ms)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+
+    match res {
+        Ok(lyrics) => Json(serde_json::json!({
+            "ok": true,
+            "synced_lyrics": lyrics.synced_lyrics,
+            "plain_lyrics": lyrics.plain_lyrics
+        })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let bambu_state = Arc::new(RwLock::new(services::bambu::BambuState::default()));
@@ -406,6 +554,13 @@ async fn main() {
         .route("/api/spotify/login", get(api_spotify_login))
         .route("/api/spotify/callback", get(api_spotify_callback))
         .route("/api/spotify/control", post(api_spotify_control))
+        .route("/api/spotify/seek", post(api_spotify_seek))
+        .route("/api/spotify/queue", get(api_spotify_queue))
+        .route("/api/spotify/lyrics", get(api_spotify_lyrics))
+        .route("/api/spotify/playlists", get(api_spotify_playlists))
+        .route("/api/spotify/playlist", get(api_spotify_playlist_tracks))
+        .route("/api/spotify/search", get(api_spotify_search))
+        .route("/api/spotify/play", post(api_spotify_play))
         .nest_service("/assets", ServeDir::new("assets"))
         .with_state(state)
         .fallback_service(ServeDir::new("frontend"));
