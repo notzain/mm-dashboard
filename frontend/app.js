@@ -68,6 +68,8 @@ let liveData = {
   polestar: null,
   bambu: null,
   spotify: null,
+  commute: [],
+  network: null,
   printQueueMsg: "Idle",
 };
 
@@ -272,6 +274,7 @@ function selectLocation(name, lat, lon) {
   syncLocationLabels();
   toggleLocationDrawer(false);
   loadWeather();
+  loadCommute();
   if (typeof showToast === "function") {
     showToast(`Location set to ${name}`, "success");
   }
@@ -527,16 +530,425 @@ function applyPolestarStatus(next) {
     next.location_address,
   ]);
   if (sig !== lastPolestarSig) {
+    const prevCoords = lastPolestarCoords;
     lastPolestarSig = sig;
+    lastPolestarCoords = next.latitude != null && next.longitude != null ? `${next.latitude},${next.longitude}` : "";
     refreshWidgetsOfType("polestar");
+    if (lastPolestarCoords !== prevCoords && !getCustomCommuteOrigin()) {
+      loadCommute();
+    }
   }
 }
+
+let lastPolestarCoords = "";
 
 async function loadPolestarStatus() {
   try {
     const res = await fetch("/api/polestar/status");
     applyPolestarStatus(await res.json());
   } catch (e) {}
+}
+
+// --- Commute / Drive Time ---
+function getCommuteWidgetTitle() {
+  const saved = (localStorage.getItem("mm_commute_title") || "").trim();
+  return saved || "COMMUTE";
+}
+
+function setCommuteWidgetTitle(val) {
+  localStorage.setItem("mm_commute_title", (val || "").trim());
+  refreshWidgetsOfType("commute");
+}
+
+function getCommuteDestinations() {
+  try {
+    const raw = localStorage.getItem("mm_commute_destinations");
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveCommuteDestinations(list) {
+  localStorage.setItem("mm_commute_destinations", JSON.stringify(list));
+}
+
+function getCustomCommuteOrigin() {
+  try {
+    const raw = localStorage.getItem("mm_commute_origin");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.lat === "number" && typeof parsed.lon === "number") {
+      return parsed;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function getCommuteOrigin() {
+  const custom = getCustomCommuteOrigin();
+  if (custom) {
+    return { name: custom.name || "Custom Origin", lat: custom.lat, lon: custom.lon, source: "custom" };
+  }
+  const ps = liveData.polestar;
+  if (ps && ps.connected && ps.latitude != null && ps.longitude != null) {
+    return {
+      name: ps.location_address || "Car",
+      lat: ps.latitude,
+      lon: ps.longitude,
+      source: "car",
+    };
+  }
+  const saved = getSavedLocation();
+  if (saved) {
+    return { name: saved.name || currentCityName(), lat: saved.lat, lon: saved.lon, source: "city" };
+  }
+  return { name: currentCityName(), lat: 59.3293, lon: 18.0686, source: "city" };
+}
+
+async function loadCommute() {
+  const dests = getCommuteDestinations();
+  if (!dests.length) {
+    liveData.commute = [];
+    refreshWidgetsOfType("commute");
+    renderCommuteModal();
+    return;
+  }
+  const origin = getCommuteOrigin();
+  const fromLat = origin.lat;
+  const fromLon = origin.lon;
+
+  const updated = await Promise.all(
+    dests.map(async (d) => {
+      try {
+        const res = await fetch(
+          `/api/commute/route?from_lat=${encodeURIComponent(fromLat)}&from_lon=${encodeURIComponent(fromLon)}&to_lat=${encodeURIComponent(d.lat)}&to_lon=${encodeURIComponent(d.lon)}`
+        );
+        const route = await res.json();
+        return { ...d, route };
+      } catch (e) {
+        return { ...d, route: { ok: false, duration_min: 0, distance_km: 0, summary: "" } };
+      }
+    })
+  );
+  liveData.commute = updated;
+  refreshWidgetsOfType("commute");
+  renderCommuteModal();
+}
+
+function openCommuteModal() {
+  renderCommuteModal();
+  openModal("modal-commute");
+}
+
+function formatEtaTime(durationMin) {
+  if (!durationMin || durationMin <= 0) return "";
+  const eta = new Date(Date.now() + Number(durationMin) * 60000);
+  const hh = String(eta.getHours()).padStart(2, "0");
+  const mm = String(eta.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function renderCommuteModal() {
+  const originEl = document.getElementById("commute-origin-label");
+  const titleInput = document.getElementById("commute-title-input");
+  const originInput = document.getElementById("commute-origin-input");
+  const originReset = document.getElementById("commute-origin-reset");
+  const listEl = document.getElementById("commute-saved-list");
+  const origin = getCommuteOrigin();
+  if (originEl) {
+    const tag = origin.source === "car" ? "Car location" : origin.source === "custom" ? "Custom origin" : "Dashboard city";
+    originEl.textContent = `From ${origin.name} (${tag})`;
+  }
+  if (originInput && document.activeElement !== originInput) {
+    const custom = getCustomCommuteOrigin();
+    originInput.value = custom ? custom.name : "";
+    originInput.placeholder = origin.source === "car"
+      ? `Auto (Car: ${origin.name}) — search to override...`
+      : `Auto (${origin.name}) — search to override...`;
+  }
+  if (originReset) {
+    originReset.style.display = getCustomCommuteOrigin() ? "inline-flex" : "none";
+  }
+  if (titleInput && document.activeElement !== titleInput) {
+    titleInput.value = localStorage.getItem("mm_commute_title") || "";
+  }
+  if (!listEl) return;
+
+  const items = liveData.commute.length ? liveData.commute : getCommuteDestinations();
+  if (!items.length) {
+    listEl.innerHTML = `<div class="muted" style="font-size:12px">No destinations yet. Search above to add Work, Airport, or any address.</div>`;
+    return;
+  }
+  listEl.innerHTML = items
+    .map((d, idx) => {
+      const r = d.route;
+      const ok = r && r.ok;
+      const eta = ok ? formatEtaTime(r.duration_min) : "";
+      const durText = ok ? `${r.duration_min} min` : "--";
+      return `
+        <div class="commute-dest-card">
+          <div class="commute-dest-left">
+            <input
+              class="commute-name-input"
+              type="text"
+              value="${escapeHtml(d.name)}"
+              aria-label="Destination name"
+              onchange="renameCommuteDestination(${idx}, this.value)"
+            />
+            <div class="commute-dest-meta">
+              <span>${ok ? `${r.distance_km} km` : "Route pending"}</span>
+              ${eta ? `<span>·</span><span style="color:#34d399;font-weight:600">Arrive ${eta}</span>` : ""}
+            </div>
+          </div>
+          <div class="commute-dest-right">
+            <span class="commute-route-eta" style="font-size:15px">${escapeHtml(durText)}</span>
+            <button class="commute-remove-btn" title="Remove" aria-label="Remove destination" onclick="removeCommuteDestination(${idx})">✕</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renameCommuteDestination(idx, nextName) {
+  const trimmed = (nextName || "").trim();
+  if (!trimmed) return;
+  const list = getCommuteDestinations();
+  if (!list[idx]) return;
+  list[idx].name = trimmed;
+  saveCommuteDestinations(list);
+  if (liveData.commute[idx]) liveData.commute[idx].name = trimmed;
+  refreshWidgetsOfType("commute");
+}
+
+let commuteSearchTimer = null;
+function onCommuteSearchInput(val) {
+  clearTimeout(commuteSearchTimer);
+  const q = (val || "").trim();
+  const resEl = document.getElementById("commute-search-results");
+  if (!q) {
+    if (resEl) {
+      resEl.innerHTML = "";
+      resEl.style.display = "none";
+    }
+    return;
+  }
+  if (resEl) {
+    resEl.style.display = "flex";
+    resEl.innerHTML = `<div class="muted" style="font-size:12px;padding:10px 12px">Searching places...</div>`;
+  }
+  commuteSearchTimer = setTimeout(() => searchCommutePlaces(q), 300);
+}
+
+async function searchCommutePlaces(q) {
+  const resEl = document.getElementById("commute-search-results");
+  if (!resEl) return;
+  try {
+    const res = await fetch(`/api/commute/search?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    const results = Array.isArray(data.results) ? data.results : [];
+    resEl.style.display = "flex";
+    if (!results.length) {
+      resEl.innerHTML = `<div class="muted" style="font-size:12px;padding:10px 12px">No places found.</div>`;
+      return;
+    }
+    resEl.innerHTML = results
+      .map(
+        (p) => `
+          <button class="commute-dropdown-item" data-name="${escapeHtml(p.name)}" data-lat="${p.latitude}" data-lon="${p.longitude}" onclick="addCommuteDestinationFromEl(this)">
+            <span class="location-city-name">${escapeHtml(p.name)}</span>
+            <span class="location-city-meta">${escapeHtml(p.display_name)}</span>
+          </button>
+        `
+      )
+      .join("");
+  } catch (e) {
+    resEl.style.display = "flex";
+    resEl.innerHTML = `<div class="muted" style="font-size:12px;padding:10px 12px">Search failed.</div>`;
+  }
+}
+
+function addCommuteDestinationFromEl(btn) {
+  const list = getCommuteDestinations();
+  list.push({
+    name: btn.dataset.name || "Destination",
+    lat: Number(btn.dataset.lat),
+    lon: Number(btn.dataset.lon),
+  });
+  saveCommuteDestinations(list);
+  const input = document.getElementById("commute-search-input");
+  const resEl = document.getElementById("commute-search-results");
+  if (input) input.value = "";
+  if (resEl) {
+    resEl.innerHTML = "";
+    resEl.style.display = "none";
+  }
+  loadCommute();
+}
+
+let commuteOriginTimer = null;
+function onCommuteOriginInput(val) {
+  clearTimeout(commuteOriginTimer);
+  const q = (val || "").trim();
+  const resEl = document.getElementById("commute-origin-results");
+  if (!q) {
+    if (resEl) {
+      resEl.innerHTML = "";
+      resEl.style.display = "none";
+    }
+    return;
+  }
+  if (resEl) {
+    resEl.style.display = "flex";
+    resEl.innerHTML = `<div class="muted" style="font-size:12px;padding:10px 12px">Searching places...</div>`;
+  }
+  commuteOriginTimer = setTimeout(() => searchCommuteOriginPlaces(q), 300);
+}
+
+async function searchCommuteOriginPlaces(q) {
+  const resEl = document.getElementById("commute-origin-results");
+  if (!resEl) return;
+  try {
+    const res = await fetch(`/api/commute/search?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    const results = Array.isArray(data.results) ? data.results : [];
+    resEl.style.display = "flex";
+    if (!results.length) {
+      resEl.innerHTML = `<div class="muted" style="font-size:12px;padding:10px 12px">No places found.</div>`;
+      return;
+    }
+    resEl.innerHTML = results
+      .map(
+        (p) => `
+          <button class="commute-dropdown-item" data-name="${escapeHtml(p.name)}" data-lat="${p.latitude}" data-lon="${p.longitude}" onclick="setCommuteOriginFromEl(this)">
+            <span class="location-city-name">${escapeHtml(p.name)}</span>
+            <span class="location-city-meta">${escapeHtml(p.display_name)}</span>
+          </button>
+        `
+      )
+      .join("");
+  } catch (e) {
+    resEl.style.display = "flex";
+    resEl.innerHTML = `<div class="muted" style="font-size:12px;padding:10px 12px">Search failed.</div>`;
+  }
+}
+
+function setCommuteOriginFromEl(btn) {
+  localStorage.setItem(
+    "mm_commute_origin",
+    JSON.stringify({
+      name: btn.dataset.name || "Custom Origin",
+      lat: Number(btn.dataset.lat),
+      lon: Number(btn.dataset.lon),
+    })
+  );
+  const resEl = document.getElementById("commute-origin-results");
+  if (resEl) {
+    resEl.innerHTML = "";
+    resEl.style.display = "none";
+  }
+  loadCommute();
+}
+
+function resetCommuteOrigin() {
+  localStorage.removeItem("mm_commute_origin");
+  const resEl = document.getElementById("commute-origin-results");
+  if (resEl) {
+    resEl.innerHTML = "";
+    resEl.style.display = "none";
+  }
+  loadCommute();
+}
+
+function removeCommuteDestination(idx) {
+  const list = getCommuteDestinations();
+  list.splice(idx, 1);
+  saveCommuteDestinations(list);
+  loadCommute();
+}
+
+// --- Network Speed & Latency ---
+function formatRelativeUnix(unixSec) {
+  if (!unixSec) return "Not tested yet";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(unixSec));
+  if (diff < 60) return "Just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  return `${Math.floor(diff / 3600)}h ago`;
+}
+
+function applyNetworkStatus(next) {
+  liveData.network = next;
+  refreshWidgetsOfType("network");
+  const modal = document.getElementById("modal-network");
+  if (modal && modal.classList.contains("open")) {
+    renderNetworkModal();
+  }
+}
+
+async function loadNetworkStatus() {
+  try {
+    const res = await fetch("/api/network");
+    applyNetworkStatus(await res.json());
+  } catch (e) {}
+}
+
+async function runNetworkTest() {
+  try {
+    if (liveData.network) {
+      applyNetworkStatus({ ...liveData.network, testing: true, status: "Testing..." });
+    }
+    const res = await fetch("/api/network/test", { method: "POST" });
+    applyNetworkStatus(await res.json());
+  } catch (e) {}
+}
+
+function openNetworkModal() {
+  renderNetworkModal();
+  openModal("modal-network");
+}
+
+function renderNetworkModal() {
+  const n = liveData.network || {};
+  const titleEl = document.getElementById("network-modal-title");
+  const subEl = document.getElementById("network-modal-sub");
+  const metricsEl = document.getElementById("network-modal-metrics");
+  const histEl = document.getElementById("network-modal-history");
+  const btnEl = document.getElementById("network-test-btn");
+
+  if (btnEl) {
+    btnEl.disabled = Boolean(n.testing);
+    btnEl.textContent = n.testing ? "Testing..." : "↻ Run Test";
+  }
+  if (titleEl) {
+    titleEl.textContent = n.download_mbps != null ? `${n.download_mbps} Mbps` : "-- Mbps";
+  }
+  if (subEl) {
+    subEl.textContent = n.testing ? "Measuring latency and download speed..." : `${n.status || "Idle"} · ${formatRelativeUnix(n.tested_unix)}`;
+  }
+  if (metricsEl) {
+    metricsEl.innerHTML = `
+      <div class="net-metric-box"><div class="net-metric-label">Ping</div><div class="net-metric-val">${n.ping_ms != null ? `${n.ping_ms} ms` : "--"}</div></div>
+      <div class="net-metric-box"><div class="net-metric-label">Jitter</div><div class="net-metric-val">${n.jitter_ms != null ? `${n.jitter_ms} ms` : "--"}</div></div>
+      <div class="net-metric-box"><div class="net-metric-label">Loss</div><div class="net-metric-val">${n.loss_pct != null ? `${n.loss_pct}%` : "--"}</div></div>
+    `;
+  }
+  if (histEl) {
+    const hist = Array.isArray(n.history) ? n.history : [];
+    histEl.innerHTML = hist.length
+      ? hist
+          .map(
+            (s) => `
+            <div class="commute-route-row">
+              <span><strong>${s.download_mbps} Mbps</strong> · ${s.ping_ms} ms ping</span>
+              <span class="muted" style="font-size:11px">${escapeHtml(formatRelativeUnix(s.tested_unix))}</span>
+            </div>
+          `
+          )
+          .join("")
+      : `<div class="muted" style="font-size:12px">No test history yet.</div>`;
+  }
 }
 
 // --- Customizable Widget Grid Engine ---
@@ -980,6 +1392,83 @@ function populateWidgetContent(tile, w) {
         <div style="min-width:0">
           <div style="font-size:15px;font-weight:600">Browse 3D Models</div>
           <div class="muted" style="font-size:12px">MakerWorld &amp; Printables</div>
+        </div>
+      </div>
+    `;
+  } else if (w.type === "commute") {
+    tile.classList.add("clickable");
+    tile.onclick = () => { if (!editMode) openCommuteModal(); };
+    const routes = liveData.commute || [];
+    const primary = routes[0];
+    const secondary = routes.slice(1);
+    const originName = getCommuteOrigin().name;
+    const renderRouteItem = (rItem, isPrimary) => {
+      const ok = rItem.route && rItem.route.ok;
+      const eta = ok ? formatEtaTime(rItem.route.duration_min) : "";
+      return `
+        <div class="commute-item ${isPrimary ? "" : "secondary"}">
+          <div class="commute-item-left">
+            <span class="${isPrimary ? "commute-p-name" : "commute-s-name"}">${escapeHtml(rItem.name)}</span>
+            <span class="${isPrimary ? "commute-p-dist" : "commute-s-dist"}">${ok ? `${rItem.route.distance_km} km` : "Route pending"}</span>
+          </div>
+          <div class="commute-item-right">
+            <span class="${isPrimary ? "commute-p-eta" : "commute-s-eta"}">${ok ? `${rItem.route.duration_min} min` : "--"}</span>
+            ${eta ? `<span class="${isPrimary ? "commute-p-arr" : "commute-s-arr"}">Arrive ${eta}</span>` : ""}
+          </div>
+        </div>
+      `;
+    };
+    tile.innerHTML = `
+      ${header("COMMUTE")}
+      ${
+        primary
+          ? `
+            <div class="commute-routes">
+              <div class="commute-primary-wrap">
+                ${renderRouteItem(primary, true)}
+              </div>
+              ${secondary.length ? `<div class="commute-secondary-scroll">${secondary.map((s) => renderRouteItem(s, false)).join("")}</div>` : ""}
+            </div>
+            <div class="commute-foot">
+              <span class="commute-foot-origin">From ${escapeHtml(originName)}</span>
+              <span style="flex-shrink:0">Tap to edit</span>
+            </div>
+          `
+          : `
+            <div style="margin:auto 0">
+              <div style="font-size:15px;font-weight:600">Add a destination</div>
+              <div class="muted" style="font-size:12px;margin-top:4px">Track drive time from ${escapeHtml(originName)}</div>
+            </div>
+            <div class="commute-foot">
+              <span></span>
+              <span>Tap to configure</span>
+            </div>
+          `
+      }
+    `;
+  } else if (w.type === "network") {
+    tile.classList.add("clickable");
+    tile.onclick = () => { if (!editMode) openNetworkModal(); };
+    const n = liveData.network || {};
+    const statusCls = n.status === "Healthy" ? "complete" : n.status === "Offline" || n.status === "Degraded" ? "low" : "";
+    tile.innerHTML = `
+      ${header("NETWORK SPEED", `<span class="charge-badge ${statusCls}" style="font-size:10px">${escapeHtml(n.status || "Idle")}</span>`)}
+      <div style="margin:auto 0">
+        <div class="commute-big">${n.download_mbps != null ? n.download_mbps : "--"}<span class="commute-unit">Mbps</span></div>
+        <div class="muted" style="font-size:12px;margin-top:4px">${n.testing ? "Testing now..." : escapeHtml(formatRelativeUnix(n.tested_unix))}</div>
+      </div>
+      <div class="net-metrics-grid">
+        <div class="net-metric-box">
+          <div class="net-metric-label">Ping</div>
+          <div class="net-metric-val">${n.ping_ms != null ? `${n.ping_ms} ms` : "--"}</div>
+        </div>
+        <div class="net-metric-box">
+          <div class="net-metric-label">Jitter</div>
+          <div class="net-metric-val">${n.jitter_ms != null ? `${n.jitter_ms} ms` : "--"}</div>
+        </div>
+        <div class="net-metric-box">
+          <div class="net-metric-label">Loss</div>
+          <div class="net-metric-val">${n.loss_pct != null ? `${n.loss_pct}%` : "--"}</div>
         </div>
       </div>
     `;
@@ -3247,6 +3736,9 @@ function startEventStream() {
   eventSource.addEventListener("polestar", (e) => {
     try { applyPolestarStatus(JSON.parse(e.data)); } catch (_) {}
   });
+  eventSource.addEventListener("network", (e) => {
+    try { applyNetworkStatus(JSON.parse(e.data)); } catch (_) {}
+  });
 }
 
 // --- Init ---
@@ -3257,6 +3749,8 @@ loadWifiQr();
 loadBambuStatus();
 loadSpotifyStatus();
 loadPolestarStatus();
+loadCommute();
+loadNetworkStatus();
 startEventStream();
 
 // Fallback polling only when SSE is not connected

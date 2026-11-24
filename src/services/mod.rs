@@ -1,5 +1,7 @@
 pub mod bambu;
+pub mod commute;
 pub mod makerworld;
+pub mod network;
 pub mod pihole;
 pub mod polestar;
 pub mod printables;

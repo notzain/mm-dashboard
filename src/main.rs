@@ -27,6 +27,7 @@ struct AppState {
     bambu: Arc<RwLock<services::bambu::BambuState>>,
     bambu_mqtt: Arc<RwLock<Option<services::bambu::BambuMqttClient>>>,
     mqtt_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    network: Arc<RwLock<services::network::NetworkState>>,
     events_tx: broadcast::Sender<SseMessage>,
 }
 
@@ -274,6 +275,94 @@ async fn api_location_search(Query(q): Query<LocationSearchQuery>) -> Json<Locat
         .await
         .unwrap_or_default();
     Json(LocationSearchResponse { results })
+}
+
+#[derive(Deserialize)]
+struct CommuteRouteQuery {
+    from_lat: f64,
+    from_lon: f64,
+    to_lat: f64,
+    to_lon: f64,
+}
+
+#[derive(Serialize)]
+struct CommuteSearchResponse {
+    results: Vec<services::commute::PlaceResult>,
+}
+
+async fn api_commute_search(Query(q): Query<LocationSearchQuery>) -> Json<CommuteSearchResponse> {
+    let query = q.q;
+    let results = tokio::task::spawn_blocking(move || services::commute::search_places(&query))
+        .await
+        .unwrap_or_default();
+    Json(CommuteSearchResponse { results })
+}
+
+async fn api_commute_route(Query(q): Query<CommuteRouteQuery>) -> Json<services::commute::CommuteRoute> {
+    let route = tokio::task::spawn_blocking(move || {
+        services::commute::fetch_route(q.from_lat, q.from_lon, q.to_lat, q.to_lon)
+    })
+    .await
+    .unwrap_or(services::commute::CommuteRoute {
+        duration_min: 0,
+        distance_km: 0.0,
+        summary: String::new(),
+        ok: false,
+    });
+    Json(route)
+}
+
+async fn api_network_status(State(st): State<AppState>) -> Json<services::network::NetworkState> {
+    let net = st.network.read().await.clone();
+    Json(net)
+}
+
+async fn api_network_test(State(st): State<AppState>) -> Json<services::network::NetworkState> {
+    {
+        let mut guard = st.network.write().await;
+        if guard.testing {
+            return Json(guard.clone());
+        }
+        guard.testing = true;
+        guard.status = "Testing...".into();
+        if let Ok(json) = serde_json::to_string(&*guard) {
+            let _ = st.events_tx.send(SseMessage {
+                event: "network",
+                data: json,
+            });
+        }
+    }
+
+    let sample = tokio::task::spawn_blocking(services::network::measure_network)
+        .await
+        .ok()
+        .flatten();
+
+    let mut guard = st.network.write().await;
+    guard.testing = false;
+    if let Some(s) = sample {
+        guard.download_mbps = Some(s.download_mbps);
+        guard.ping_ms = Some(s.ping_ms);
+        guard.jitter_ms = Some(s.jitter_ms);
+        guard.loss_pct = s.loss_pct;
+        guard.tested_unix = Some(s.tested_unix);
+        guard.status = if s.loss_pct >= 20.0 {
+            "Degraded".into()
+        } else {
+            "Healthy".into()
+        };
+        guard.history.insert(0, s);
+        guard.history.truncate(8);
+    } else {
+        guard.status = "Offline".into();
+    }
+    if let Ok(json) = serde_json::to_string(&*guard) {
+        let _ = st.events_tx.send(SseMessage {
+            event: "network",
+            data: json,
+        });
+    }
+    Json(guard.clone())
 }
 
 async fn api_pihole() -> Json<services::pihole::PiholeStats> {
@@ -1003,11 +1092,13 @@ async fn main() {
         *mqtt_task.lock().await = Some(handle);
     }
 
+    let network_state = Arc::new(RwLock::new(services::network::NetworkState::default()));
     let (events_tx, _) = broadcast::channel(64);
     let state = AppState {
         bambu: bambu_state,
         bambu_mqtt,
         mqtt_task,
+        network: network_state,
         events_tx,
     };
     spawn_sse_broadcaster(state.clone());
@@ -1016,6 +1107,10 @@ async fn main() {
         .route("/api/events", get(api_events))
         .route("/api/weather", get(api_weather))
         .route("/api/location/search", get(api_location_search))
+        .route("/api/commute/search", get(api_commute_search))
+        .route("/api/commute/route", get(api_commute_route))
+        .route("/api/network", get(api_network_status))
+        .route("/api/network/test", post(api_network_test))
         .route("/api/pihole", get(api_pihole))
         .route("/api/wifi-qr", get(api_wifi_qr))
         .route("/api/polestar/image", get(api_polestar_image))

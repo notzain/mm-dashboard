@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=39" />
+  <link rel="stylesheet" href="/styles.css?v=45" />
 </head>
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -54,6 +54,8 @@
           <button class="chip" onclick="placeSelectedWidget('calendar')">+ Calendar</button>
           <button class="chip" onclick="placeSelectedWidget('wifi')">+ Wi-Fi QR</button>
           <button class="chip" onclick="placeSelectedWidget('printables')">+ Printables</button>
+          <button class="chip" onclick="placeSelectedWidget('commute')">+ Commute</button>
+          <button class="chip" onclick="placeSelectedWidget('network')">+ Network Speed</button>
         </div>
       </div>
 
@@ -695,10 +697,75 @@
         ></iframe>
       </div>
     </div>
+    <!-- MODAL: Commute Destinations -->
+    <div id="modal-commute" class="modal" onclick="closeModal('modal-commute')">
+      <div class="modal-card weather-wide" onclick="event.stopPropagation()">
+        <div class="modal-head weather-modal-head">
+          <div class="weather-modal-title-group">
+            <div class="label">COMMUTE · ROUTE ESTIMATES</div>
+            <h3>Saved Destinations</h3>
+            <div id="commute-origin-label" class="muted" style="font-size:12px">From your configured location</div>
+          </div>
+          <div class="weather-modal-actions">
+            <button class="btn-secondary" onclick="loadCommute()" title="Refresh routes" aria-label="Refresh routes">↻</button>
+            <button class="btn-secondary" onclick="closeModal('modal-commute')">Close</button>
+          </div>
+        </div>
+
+        <div class="commute-field commute-search-wrap">
+          <label for="commute-origin-input">Origin (Default: Car)</label>
+          <div class="commute-input-line">
+            <input
+              id="commute-origin-input"
+              type="text"
+              placeholder="Auto (Car) — search to override..."
+              oninput="onCommuteOriginInput(this.value)"
+            />
+            <button id="commute-origin-reset" class="btn-secondary" style="display:none;padding:3px 8px;font-size:11px;white-space:nowrap" onclick="resetCommuteOrigin()">Use Car</button>
+          </div>
+          <div id="commute-origin-results" class="commute-dropdown" style="display:none"></div>
+        </div>
+
+        <div id="commute-saved-list" class="commute-saved-list"></div>
+
+        <div class="commute-field commute-search-wrap">
+          <label for="commute-search-input">Add Destination</label>
+          <div class="commute-input-line">
+            <input
+              id="commute-search-input"
+              type="text"
+              placeholder="Search address, airport, or place..."
+              oninput="onCommuteSearchInput(this.value)"
+            />
+          </div>
+          <div id="commute-search-results" class="commute-dropdown" style="display:none"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Network Speed & Latency -->
+    <div id="modal-network" class="modal" onclick="closeModal('modal-network')">
+      <div class="modal-card weather-wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <div class="label">NETWORK SPEED · CLOUDFLARE EDGE</div>
+            <h3 id="network-modal-title">-- Mbps</h3>
+            <div id="network-modal-sub" class="muted" style="font-size:12px">Run a speed test to measure throughput</div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button id="network-test-btn" class="btn-primary" onclick="runNetworkTest()">↻ Run Test</button>
+            <button class="btn-secondary" onclick="closeModal('modal-network')">Close</button>
+          </div>
+        </div>
+        <div id="network-modal-metrics" class="net-metrics-grid"></div>
+        <div class="weather-daily-heading">RECENT TESTS</div>
+        <div id="network-modal-history" class="commute-saved-list"></div>
+      </div>
+    </div>
   </div>
 
   <script src="/polestar_3d.js?v=27"></script>
   <script src="/stl_viewer.js?v=27"></script>
-  <script src="/app.js?v=29"></script>
+  <script src="/app.js?v=37"></script>
 </body>
 </html>
