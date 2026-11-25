@@ -96,9 +96,14 @@ pub struct PolestarStatus {
     pub battery_pct: Option<u32>,
     pub range_km: Option<u32>,
     pub charging_status: String,
+    pub charger_connected: Option<bool>,
     pub charging_power_kw: Option<f32>,
     pub time_to_full_min: Option<u32>,
     pub odometer_km: Option<u32>,
+    pub avg_consumption_kwh_per_100km: Option<f32>,
+    pub days_to_service: Option<u32>,
+    pub distance_to_service_km: Option<u32>,
+    pub service_warning: Option<String>,
     pub exterior_color: Option<String>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -118,9 +123,14 @@ impl Default for PolestarStatus {
             battery_pct: None,
             range_km: None,
             charging_status: "Demo".into(),
+            charger_connected: None,
             charging_power_kw: None,
             time_to_full_min: None,
             odometer_km: None,
+            avg_consumption_kwh_per_100km: None,
+            days_to_service: None,
+            distance_to_service_km: None,
+            service_warning: None,
             exterior_color: None,
             latitude: None,
             longitude: None,
@@ -605,7 +615,7 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
     };
     let exterior_color = None;
 
-    let telematics_v2_query = "query CarTelematicsV2($vins: [String!]!) { carTelematicsV2(vins: $vins) { battery { vin batteryChargeLevelPercentage chargingStatusV2 estimatedChargingTimeToFullMinutes estimatedDistanceToEmptyKm } odometer { vin odometerMeters } } }";
+    let telematics_v2_query = "query CarTelematicsV2($vins: [String!]!) { carTelematicsV2(vins: $vins) { battery { vin batteryChargeLevelPercentage chargingStatusV2 chargerConnectionStatus estimatedChargingTimeToFullMinutes estimatedDistanceToEmptyKm averageEnergyConsumptionKwhPer100Km } odometer { vin odometerMeters } health { daysToService distanceToServiceKm serviceWarning brakeFluidLevelWarning engineCoolantLevelWarning oilLevelWarning } } }";
     let telematics_min_query = "query CarTelematicsV2($vins: [String!]!) { carTelematicsV2(vins: $vins) { battery { vin batteryChargeLevelPercentage estimatedChargingTimeToFullMinutes estimatedDistanceToEmptyKm } odometer { vin odometerMeters } } }";
 
     let tele_val = match graphql_query(
@@ -625,6 +635,7 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
 
     let battery = &tele_val["data"]["carTelematicsV2"]["battery"][0];
     let odometer = &tele_val["data"]["carTelematicsV2"]["odometer"][0];
+    let health = &tele_val["data"]["carTelematicsV2"]["health"][0];
 
     let battery_pct = battery["batteryChargeLevelPercentage"]
         .as_u64()
@@ -641,23 +652,71 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
         .filter(|m| *m > 0)
         .map(|m| m as u32);
 
+    let charger_connected = battery["chargerConnectionStatus"].as_str().and_then(|s| {
+        let up = s.to_uppercase();
+        if up.contains("DISCONNECTED") {
+            Some(false)
+        } else if up.contains("CONNECTED") {
+            Some(true)
+        } else {
+            None
+        }
+    });
+
     let charging_status_raw = battery["chargingStatusV2"]
         .as_str()
         .or_else(|| battery["chargingStatus"].as_str())
         .unwrap_or("");
-    let charging_status = if !charging_status_raw.is_empty() {
+    let mut charging_status = if !charging_status_raw.is_empty() {
         format_charging_status(charging_status_raw)
     } else if time_to_full_min.is_some() {
         "Charging".into()
     } else {
         "Connected".into()
     };
+    if charging_status == "Parked" || charging_status == "Connected" {
+        if charger_connected == Some(true) {
+            charging_status = "Plugged In".into();
+        } else if charger_connected == Some(false) {
+            charging_status = "Unplugged".into();
+        }
+    }
 
     let charging_power_kw = None;
+    let avg_consumption_kwh_per_100km = battery["averageEnergyConsumptionKwhPer100Km"]
+        .as_f64()
+        .filter(|v| *v > 0.0 && *v < 100.0)
+        .map(|v| (v * 10.0).round() as f32 / 10.0);
 
     let odometer_km = odometer["odometerMeters"]
         .as_f64()
         .map(|m| (m / 1000.0).round() as u32);
+
+    let days_to_service = health["daysToService"].as_u64().map(|v| v as u32);
+    let distance_to_service_km = health["distanceToServiceKm"].as_u64().map(|v| v as u32);
+    let warning_fields = [
+        ("Service", health["serviceWarning"].as_str()),
+        ("Brake Fluid", health["brakeFluidLevelWarning"].as_str()),
+        ("Coolant", health["engineCoolantLevelWarning"].as_str()),
+        ("Oil", health["oilLevelWarning"].as_str()),
+    ];
+    let active_warnings: Vec<String> = warning_fields
+        .into_iter()
+        .filter_map(|(label, val)| {
+            let s = val?.trim();
+            let up = s.to_uppercase();
+            if s.is_empty() || up.contains("NO_WARNING") || up == "NONE" || up == "OK" {
+                None
+            } else {
+                Some(format!("{label}: {}", s.replace('_', " ")))
+            }
+        })
+        .collect();
+    let service_warning = if active_warnings.is_empty() {
+        None
+    } else {
+        Some(active_warnings.join(" · "))
+    };
 
     Ok(PolestarStatus {
         configured: true,
@@ -668,9 +727,14 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
         battery_pct,
         range_km,
         charging_status,
+        charger_connected,
         charging_power_kw,
         time_to_full_min,
         odometer_km,
+        avg_consumption_kwh_per_100km,
+        days_to_service,
+        distance_to_service_km,
+        service_warning,
         exterior_color,
         latitude: None,
         longitude: None,
@@ -1340,9 +1404,15 @@ fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * r * a.sqrt().asin()
 }
 
-pub fn fetch_nearby_chargers(lat: f64, lon: f64, radius_km: Option<f64>) -> Result<Vec<EvCharger>, String> {
+pub fn fetch_nearby_chargers(
+    lat: f64,
+    lon: f64,
+    radius_km: Option<f64>,
+    tomtom_key: Option<&str>,
+) -> Result<Vec<EvCharger>, String> {
     let radius = radius_km.unwrap_or(6.0).clamp(1.0, 20.0);
-    let key = format!("{lat:.3},{lon:.3},{radius:.1}");
+    let has_tt = tomtom_key.map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let key = format!("{lat:.3},{lon:.3},{radius:.1},{has_tt}");
     if let Ok(guard) = chargers_cache().lock() {
         if let Some((ts, list)) = guard.get(&key) {
             if ts.elapsed() < Duration::from_secs(90) {
@@ -1357,6 +1427,11 @@ pub fn fetch_nearby_chargers(lat: f64, lon: f64, radius_km: Option<f64>) -> Resu
     } else {
         Vec::new()
     };
+    if list.is_empty() {
+        if let Some(tt_key) = tomtom_key.map(str::trim).filter(|s| !s.is_empty()) {
+            list = fetch_chargers_tomtom(lat, lon, radius, tt_key).unwrap_or_default();
+        }
+    }
     if list.is_empty() {
         list = fetch_chargers_overpass(lat, lon).unwrap_or_default();
         list.truncate(40);
@@ -1375,6 +1450,127 @@ pub fn fetch_nearby_chargers(lat: f64, lon: f64, radius_km: Option<f64>) -> Resu
         guard.insert(key, (std::time::Instant::now(), list.clone()));
     }
     Ok(list)
+}
+
+fn fetch_chargers_tomtom(
+    lat: f64,
+    lon: f64,
+    radius_km: f64,
+    key: &str,
+) -> Result<Vec<EvCharger>, String> {
+    let radius_m = (radius_km * 1000.0).round() as u32;
+    let url = format!(
+        "https://api.tomtom.com/search/2/categorySearch/electric%20vehicle%20station.json?lat={lat}&lon={lon}&radius={radius_m}&limit=25&key={key}"
+    );
+    let resp = ureq::get(&url)
+        .timeout(Duration::from_secs(7))
+        .set("Accept", "application/json")
+        .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
+        .call()
+        .map_err(|e| format!("TomTom chargers error: {e}"))?;
+    let val: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| format!("TomTom chargers JSON error: {e}"))?;
+    let mut candidates: Vec<(EvCharger, Option<String>)> = Vec::new();
+    if let Some(results) = val["results"].as_array() {
+        for item in results {
+            let Some(clat) = item["position"]["lat"].as_f64() else {
+                continue;
+            };
+            let Some(clon) = item["position"]["lon"].as_f64() else {
+                continue;
+            };
+            let name = item["poi"]["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("EV Charger")
+                .to_string();
+            let operator = item["poi"]["brands"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|b| b["name"].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| name.clone());
+            let connectors = item["chargingPark"]["connectors"].as_array();
+            let capacity = connectors.map(|c| c.len() as u32).filter(|&n| n > 0);
+            let max_kw = connectors.and_then(|arr| {
+                arr.iter()
+                    .filter_map(|c| c["ratedPowerKW"].as_f64())
+                    .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |m| m.max(v))))
+            });
+            let power_kw = max_kw.map(|kw| format!("{:.0} kW", kw));
+            let avail_id = item["dataSources"]["chargingAvailability"]["id"]
+                .as_str()
+                .map(|s| s.to_string());
+            candidates.push((
+                EvCharger {
+                    name,
+                    operator,
+                    lat: clat,
+                    lon: clon,
+                    distance_km: haversine_km(lat, lon, clat, clon),
+                    power_kw,
+                    capacity,
+                    available: None,
+                },
+                avail_id,
+            ));
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.0.distance_km
+            .partial_cmp(&b.0.distance_km)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut probed = 0usize;
+    let list = candidates
+        .into_iter()
+        .map(|(mut ch, avail_id)| {
+            if probed < 10 {
+                if let Some(id) = avail_id {
+                    probed += 1;
+                    if let Some((avail, total)) = fetch_tomtom_charger_availability(&id, key) {
+                        ch.available = Some(avail);
+                        if total > 0 {
+                            ch.capacity = Some(total);
+                        }
+                    }
+                }
+            }
+            ch
+        })
+        .collect();
+    Ok(list)
+}
+
+fn fetch_tomtom_charger_availability(avail_id: &str, key: &str) -> Option<(u32, u32)> {
+    let url = format!(
+        "https://api.tomtom.com/search/2/chargingAvailability.json?chargingAvailability={avail_id}&key={key}"
+    );
+    let resp = ureq::get(&url)
+        .timeout(Duration::from_secs(4))
+        .set("Accept", "application/json")
+        .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
+        .call()
+        .ok()?;
+    let val: serde_json::Value = resp.into_json().ok()?;
+    let connectors = val["connectors"].as_array()?;
+    let mut total_all = 0u32;
+    let mut avail_all = 0u32;
+    for c in connectors {
+        let total = c["total"].as_u64().unwrap_or(0) as u32;
+        let avail = c["availability"]["current"]["available"].as_u64().unwrap_or(0) as u32;
+        total_all += total;
+        avail_all += avail;
+    }
+    if total_all > 0 {
+        Some((avail_all, total_all))
+    } else {
+        None
+    }
 }
 
 fn fetch_chargers_overpass(lat: f64, lon: f64) -> Result<Vec<EvCharger>, String> {

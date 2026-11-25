@@ -4,7 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
-  <link rel="stylesheet" href="/styles.css?v=49" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="/styles.css?v=62" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -704,6 +706,7 @@
               <span class="ps-scene-label">Lights</span>
               <div class="ps-scene-chips" id="ps-scene-light-chips">
                 <button type="button" class="ps-scene-chip active" onclick="setPolestarSceneLights(this, 'auto')">Auto</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'parked')">Park</button>
                 <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'on')">On</button>
                 <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'charging')">Pulse</button>
                 <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'driving')">Drive</button>
@@ -829,46 +832,104 @@
     </div>
     <!-- MODAL: Commute Destinations -->
     <div id="modal-commute" class="modal" onclick="closeModal('modal-commute')">
-      <div class="modal-card weather-wide" onclick="event.stopPropagation()">
-        <div class="modal-head weather-modal-head">
-          <div class="weather-modal-title-group">
-            <div class="label">COMMUTE · ROUTE ESTIMATES</div>
-            <h3>Saved Destinations</h3>
-            <div id="commute-origin-label" class="muted" style="font-size:12px">From your configured location</div>
+      <div class="modal-card weather-wide" style="max-width:520px" onclick="event.stopPropagation()">
+        <div class="commute-modal-head">
+          <div class="commute-head-title-row">
+            <h3>Commute</h3>
+            <span id="commute-origin-label" class="commute-head-sub"></span>
           </div>
-          <div class="weather-modal-actions">
-            <button class="btn-secondary" onclick="loadCommute(true)" title="Refresh routes" aria-label="Refresh routes">↻</button>
-            <button class="btn-secondary" onclick="closeModal('modal-commute')">Close</button>
+          <div class="commute-head-actions">
+            <div class="commute-seg-tabs" role="tablist">
+              <button id="commute-tab-btn-routes" type="button" class="commute-seg-tab active" onclick="setCommuteModalTab('routes')">Routes</button>
+              <button id="commute-tab-btn-settings" type="button" class="commute-seg-tab" onclick="setCommuteModalTab('settings')">Settings</button>
+            </div>
+            <button class="commute-icon-btn" onclick="loadCommute(true)" title="Refresh routes" aria-label="Refresh routes">↻</button>
+            <button class="commute-icon-btn" onclick="closeModal('modal-commute')" title="Close" aria-label="Close">✕</button>
           </div>
         </div>
 
-        <div class="commute-field commute-search-wrap">
-          <label for="commute-origin-input">Origin (Default: Car)</label>
-          <div class="commute-input-line">
-            <input
-              id="commute-origin-input"
-              type="text"
-              placeholder="Auto (Car) — search to override..."
-              oninput="onCommuteOriginInput(this.value)"
-            />
-            <button id="commute-origin-reset" class="btn-secondary" style="display:none;padding:3px 8px;font-size:11px;white-space:nowrap" onclick="resetCommuteOrigin()">Use Car</button>
+        <div id="commute-tab-routes" class="commute-tab-pane">
+          <div class="commute-route-builder">
+            <div class="commute-search-wrap">
+              <div class="commute-route-row">
+                <span class="commute-route-tag">From</span>
+                <input
+                  id="commute-origin-input"
+                  type="text"
+                  placeholder="Car location..."
+                  oninput="onCommuteOriginInput(this.value)"
+                />
+                <button id="commute-origin-reset" class="btn-secondary" style="display:none;padding:2px 7px;font-size:10.5px;white-space:nowrap" onclick="resetCommuteOrigin()">Use Car</button>
+              </div>
+              <div id="commute-origin-results" class="commute-dropdown" style="display:none"></div>
+            </div>
+            <div class="commute-search-wrap">
+              <div class="commute-route-row" style="border-bottom:none">
+                <span class="commute-route-tag">To</span>
+                <input
+                  id="commute-search-input"
+                  type="text"
+                  placeholder="Add destination..."
+                  oninput="onCommuteSearchInput(this.value)"
+                />
+              </div>
+              <div id="commute-search-results" class="commute-dropdown" style="display:none"></div>
+            </div>
           </div>
-          <div id="commute-origin-results" class="commute-dropdown" style="display:none"></div>
+
+          <div id="commute-saved-list" class="commute-saved-list"></div>
         </div>
 
-        <div id="commute-saved-list" class="commute-saved-list"></div>
-
-        <div class="commute-field commute-search-wrap">
-          <label for="commute-search-input">Add Destination</label>
-          <div class="commute-input-line">
-            <input
-              id="commute-search-input"
-              type="text"
-              placeholder="Search address, airport, or place..."
-              oninput="onCommuteSearchInput(this.value)"
-            />
+        <div id="commute-tab-settings" class="commute-tab-pane" style="display:none">
+          <div class="commute-field">
+            <label for="commute-tomtom-key">TomTom API Key</label>
+            <div class="commute-input-box">
+              <input
+                id="commute-tomtom-key"
+                type="password"
+                autocomplete="off"
+                placeholder="API key"
+                oninput="onTomTomKeyInput()"
+              />
+              <span id="commute-probe-mark" class="commute-probe-mark"></span>
+              <button type="button" class="commute-icon-btn" style="width:24px;height:24px;border-radius:6px" onclick="toggleTomTomKeyReveal()" title="Show / Hide" aria-label="Show or hide key">👁</button>
+              <button type="button" class="btn-primary" style="padding:4px 11px;font-size:11.5px;border-radius:7px" onclick="saveTomTomKey()">Save</button>
+              <button id="commute-tomtom-clear" type="button" class="btn-secondary" style="padding:4px 9px;font-size:11.5px;border-radius:7px" onclick="clearTomTomKey()">Clear</button>
+            </div>
           </div>
-          <div id="commute-search-results" class="commute-dropdown" style="display:none"></div>
+
+          <div class="commute-field">
+            <div class="commute-field-head">
+              <label>24h Refresh Curve</label>
+              <div class="commute-preset-pills" id="commute-preset-pills">
+                <button type="button" class="commute-preset-pill active" data-preset="commuter" onclick="applyCommuteCurvePreset('commuter')">Commuter</button>
+                <button type="button" class="commute-preset-pill" data-preset="daytime" onclick="applyCommuteCurvePreset('daytime')">Daytime</button>
+                <button type="button" class="commute-preset-pill" data-preset="flat" onclick="applyCommuteCurvePreset('flat')">Flat</button>
+              </div>
+            </div>
+            <div class="commute-curve-card">
+              <div class="commute-curve-top">
+                <span id="commute-curve-now" class="commute-curve-now">17:00 · 15m</span>
+                <span id="commute-curve-quota" class="commute-head-sub"></span>
+              </div>
+              <div class="commute-curve-chart-row">
+                <div class="commute-curve-ylabels">
+                  <span>15m</span><span>30m</span><span>1h</span><span>2h</span><span>3h</span>
+                </div>
+                <div class="commute-curve-svg-wrap" id="commute-curve-wrap">
+                  <svg id="commute-curve-svg" class="commute-curve-svg" viewBox="0 0 432 100" preserveAspectRatio="none"></svg>
+                </div>
+              </div>
+              <div class="commute-curve-axis">
+                <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="commute-idle-row">
+            <span class="commute-idle-title">When inactive</span>
+            <div class="commute-step-group" id="commute-idle-steps"></div>
+          </div>
         </div>
       </div>
     </div>

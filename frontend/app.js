@@ -751,7 +751,8 @@ async function loadCommute(forceRefresh = false) {
       }
       try {
         const res = await fetch(
-          `/api/commute/route?from_lat=${encodeURIComponent(fromLat)}&from_lon=${encodeURIComponent(fromLon)}&to_lat=${encodeURIComponent(d.lat)}&to_lon=${encodeURIComponent(d.lon)}`
+          `/api/commute/route?from_lat=${encodeURIComponent(fromLat)}&from_lon=${encodeURIComponent(fromLon)}&to_lat=${encodeURIComponent(d.lat)}&to_lon=${encodeURIComponent(d.lon)}`,
+          { headers: tomtomHeaders() }
         );
         const route = await res.json();
         if (!route.ok && cachedRoute) {
@@ -768,9 +769,11 @@ async function loadCommute(forceRefresh = false) {
   );
 
   if (seq !== commuteLoadSeq) return;
+  commuteLastRefreshAt = Date.now();
   liveData.commute = updated;
   refreshWidgetsOfType("commute");
   renderCommuteModal();
+  scheduleNextCommuteRefresh();
 
   if (updated.some((item) => !item.route || !item.route.ok)) {
     commuteRetryTimer = setTimeout(() => {
@@ -779,8 +782,346 @@ async function loadCommute(forceRefresh = false) {
   }
 }
 
+const COMMUTE_STEPS = [15, 30, 60, 120, 180];
+const COMMUTE_CURVE_PRESETS = {
+  commuter: [180,180,180,180,180,120, 30,15,15,30,60,60, 60,60,30,30,15,15, 15,30,60,60,120,180],
+  daytime:  [180,180,180,180,180,120, 60,30,30,30,30,30, 30,30,30,30,30,30, 30,60,60,120,120,180],
+  flat: Array(24).fill(30),
+};
+const COMMUTE_IDLE_MODES = ["Off", "30m", "1h", "Pause"];
+let commuteKeyProbeState = getTomTomKey() ? "ok" : "none";
+let commuteKeyRevealed = false;
+let commuteCurveHoverHour = null;
+let commuteCurveInitDone = false;
+let commuteRefreshTimer = null;
+let commuteLastRefreshAt = 0;
+let commuteLastActivityAt = Date.now();
+let commuteWasInactive = false;
+
+function fmtCommuteStep(min) {
+  return min >= 60 ? `${min / 60}h` : `${min}m`;
+}
+
+function getTomTomKey() {
+  return (localStorage.getItem("mm_tomtom_api_key") || "").trim();
+}
+
+function tomtomHeaders() {
+  const key = getTomTomKey();
+  return key ? { "X-TomTom-Key": key } : {};
+}
+
+function getCommuteCurve() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("mm_commute_curve") || "null");
+    if (Array.isArray(raw) && raw.length === 24) {
+      return raw.map((v) => (COMMUTE_STEPS.includes(Number(v)) ? Number(v) : 30));
+    }
+  } catch {}
+  return [...COMMUTE_CURVE_PRESETS.commuter];
+}
+
+function saveCommuteCurve(curve, preset = "") {
+  localStorage.setItem("mm_commute_curve", JSON.stringify(curve));
+  localStorage.setItem("mm_commute_preset", preset);
+  scheduleNextCommuteRefresh();
+}
+
+function getCommutePreset() {
+  const p = localStorage.getItem("mm_commute_preset");
+  return p === null ? "commuter" : p;
+}
+
+function applyCommuteCurvePreset(name) {
+  const preset = COMMUTE_CURVE_PRESETS[name] || COMMUTE_CURVE_PRESETS.commuter;
+  saveCommuteCurve([...preset], name);
+  renderCommuteCurve();
+}
+
+function getCommuteIdleMode() {
+  const m = localStorage.getItem("mm_commute_idle") || "1h";
+  return COMMUTE_IDLE_MODES.includes(m) ? m : "1h";
+}
+
+function setCommuteIdleMode(mode) {
+  localStorage.setItem("mm_commute_idle", mode);
+  renderCommuteIdle();
+  scheduleNextCommuteRefresh();
+}
+
+function isDashboardInactive() {
+  if (document.hidden) return true;
+  return Date.now() - commuteLastActivityAt > 5 * 60 * 1000;
+}
+
+function effectiveCommuteIntervalMs() {
+  const hour = new Date().getHours();
+  const baseMin = getCommuteCurve()[hour] || 30;
+  if (!isDashboardInactive()) return baseMin * 60000;
+  const idle = getCommuteIdleMode();
+  if (idle === "Pause") return null;
+  if (idle === "30m") return Math.max(baseMin, 30) * 60000;
+  if (idle === "1h") return Math.max(baseMin, 60) * 60000;
+  return baseMin * 60000;
+}
+
+function scheduleNextCommuteRefresh() {
+  clearTimeout(commuteRefreshTimer);
+  const ms = effectiveCommuteIntervalMs();
+  if (ms == null) return;
+  commuteRefreshTimer = setTimeout(async () => {
+    await loadCommute(true);
+    scheduleNextCommuteRefresh();
+  }, ms);
+}
+
+function noteCommuteUserActivity() {
+  const wasInactive = commuteWasInactive;
+  commuteLastActivityAt = Date.now();
+  commuteWasInactive = false;
+  if (wasInactive) {
+    const ms = effectiveCommuteIntervalMs();
+    if (ms != null && Date.now() - commuteLastRefreshAt >= ms) {
+      loadCommute(true);
+    }
+    scheduleNextCommuteRefresh();
+  }
+}
+
+["mousemove", "mousedown", "keydown", "touchstart"].forEach((evt) => {
+  window.addEventListener(evt, noteCommuteUserActivity, { passive: true });
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    commuteWasInactive = true;
+    scheduleNextCommuteRefresh();
+  } else {
+    noteCommuteUserActivity();
+  }
+});
+setInterval(() => {
+  if (!commuteWasInactive && isDashboardInactive()) {
+    commuteWasInactive = true;
+    scheduleNextCommuteRefresh();
+  }
+}, 60000);
+
+function setCommuteModalTab(tab) {
+  const isSettings = tab === "settings";
+  const routesPane = document.getElementById("commute-tab-routes");
+  const settingsPane = document.getElementById("commute-tab-settings");
+  const routesBtn = document.getElementById("commute-tab-btn-routes");
+  const settingsBtn = document.getElementById("commute-tab-btn-settings");
+  if (routesPane) routesPane.style.display = isSettings ? "none" : "flex";
+  if (settingsPane) settingsPane.style.display = isSettings ? "flex" : "none";
+  if (routesBtn) routesBtn.classList.toggle("active", !isSettings);
+  if (settingsBtn) settingsBtn.classList.toggle("active", isSettings);
+  if (isSettings) {
+    initCommuteCurveInteractions();
+    renderCommuteSettings();
+  }
+}
+
+function renderCommuteProbe() {
+  const mark = document.getElementById("commute-probe-mark");
+  const clearBtn = document.getElementById("commute-tomtom-clear");
+  const input = document.getElementById("commute-tomtom-key");
+  if (mark) {
+    mark.className = "commute-probe-mark";
+    if (commuteKeyProbeState === "pending") {
+      mark.classList.add("pending");
+      mark.textContent = "…";
+    } else if (commuteKeyProbeState === "ok") {
+      mark.classList.add("ok");
+      mark.textContent = "✓";
+    } else if (commuteKeyProbeState === "fail") {
+      mark.classList.add("fail");
+      mark.textContent = "✕";
+    } else {
+      mark.textContent = "";
+    }
+  }
+  if (clearBtn) {
+    const hasVal = Boolean((input ? input.value : getTomTomKey()).trim());
+    clearBtn.style.display = hasVal ? "inline-flex" : "none";
+  }
+}
+
+function renderCommuteCurve() {
+  const curve = getCommuteCurve();
+  const activePreset = getCommutePreset();
+  document.querySelectorAll("#commute-preset-pills .commute-preset-pill").forEach((b) => {
+    b.classList.toggle("active", b.dataset.preset === activePreset);
+  });
+
+  const nowH = new Date().getHours();
+  const dispH = commuteCurveHoverHour != null ? commuteCurveHoverHour : nowH;
+  const nowEl = document.getElementById("commute-curve-now");
+  if (nowEl) {
+    nowEl.textContent = `${String(dispH).padStart(2, "0")}:00 · ${fmtCommuteStep(curve[dispH])}`;
+  }
+  const quotaEl = document.getElementById("commute-curve-quota");
+  if (quotaEl) {
+    const routeCount = Math.max(1, getCommuteDestinations().length);
+    const dailyPerRoute = curve.reduce((sum, m) => sum + 60 / m, 0);
+    quotaEl.textContent = `~${Math.round(dailyPerRoute * routeCount)} req/day`;
+  }
+
+  const svg = document.getElementById("commute-curve-svg");
+  if (!svg) return;
+  const W = 432, H = 100, padY = 6, colW = W / 24, barW = colW - 3;
+  const guides = COMMUTE_STEPS.map((_, idx) => {
+    const y = (padY + (idx / (COMMUTE_STEPS.length - 1)) * (H - padY * 2)).toFixed(1);
+    return `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="rgba(148,163,184,0.12)" stroke-width="1" />`;
+  }).join("");
+  const pts = [];
+  const bars = curve.map((m, i) => {
+    const idx = COMMUTE_STEPS.indexOf(m);
+    const norm = 1 - (idx >= 0 ? idx : 1) / (COMMUTE_STEPS.length - 1);
+    const y = padY + (1 - norm) * (H - padY * 2);
+    pts.push([i * colW + colW / 2, y]);
+    const fill = i === dispH
+      ? "var(--accent)"
+      : i === nowH
+      ? "color-mix(in srgb, var(--accent) 55%, transparent)"
+      : "color-mix(in srgb, var(--accent) 24%, transparent)";
+    return `<rect x="${(i * colW + 1.5).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${(H - y).toFixed(1)}" rx="3" fill="${fill}" />`;
+  }).join("");
+  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const cx = ((pts[i - 1][0] + pts[i][0]) / 2).toFixed(1);
+    d += ` C ${cx} ${pts[i - 1][1].toFixed(1)}, ${cx} ${pts[i][1].toFixed(1)}, ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)}`;
+  }
+  svg.innerHTML = `${guides}${bars}<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" opacity="0.85" />`;
+}
+
+function initCommuteCurveInteractions() {
+  if (commuteCurveInitDone) return;
+  const wrap = document.getElementById("commute-curve-wrap");
+  if (!wrap) return;
+  commuteCurveInitDone = true;
+  let dragging = false;
+
+  const pointerHour = (e) => {
+    const rect = wrap.getBoundingClientRect();
+    const xFrac = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
+    const yFrac = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / rect.height));
+    return { hour: Math.floor(xFrac * 24), yFrac };
+  };
+  const paint = (e) => {
+    const { hour, yFrac } = pointerHour(e);
+    const curve = getCommuteCurve();
+    curve[hour] = COMMUTE_STEPS[Math.round((1 - yFrac) * (COMMUTE_STEPS.length - 1))];
+    commuteCurveHoverHour = hour;
+    saveCommuteCurve(curve, "");
+    renderCommuteCurve();
+  };
+
+  wrap.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    wrap.setPointerCapture(e.pointerId);
+    paint(e);
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    if (dragging) paint(e);
+    else {
+      commuteCurveHoverHour = pointerHour(e).hour;
+      renderCommuteCurve();
+    }
+  });
+  wrap.addEventListener("pointerleave", () => {
+    if (!dragging) {
+      commuteCurveHoverHour = null;
+      renderCommuteCurve();
+    }
+  });
+  wrap.addEventListener("pointerup", () => {
+    dragging = false;
+  });
+}
+
+function renderCommuteIdle() {
+  const el = document.getElementById("commute-idle-steps");
+  if (!el) return;
+  const mode = getCommuteIdleMode();
+  el.innerHTML = COMMUTE_IDLE_MODES.map(
+    (m) => `<button type="button" class="commute-step-btn ${mode === m ? "active" : ""}" onclick="setCommuteIdleMode('${m}')">${m}</button>`
+  ).join("");
+}
+
+function renderCommuteSettings() {
+  const input = document.getElementById("commute-tomtom-key");
+  const key = getTomTomKey();
+  if (input && document.activeElement !== input) {
+    input.value = key;
+  }
+  renderCommuteProbe();
+  renderCommuteCurve();
+  renderCommuteIdle();
+}
+
+function onTomTomKeyInput() {
+  if (commuteKeyProbeState !== "none") {
+    commuteKeyProbeState = "none";
+  }
+  renderCommuteProbe();
+}
+
+function toggleTomTomKeyReveal() {
+  commuteKeyRevealed = !commuteKeyRevealed;
+  const input = document.getElementById("commute-tomtom-key");
+  if (input) input.type = commuteKeyRevealed ? "text" : "password";
+}
+
+async function saveTomTomKey() {
+  const input = document.getElementById("commute-tomtom-key");
+  const next = (input ? input.value : "").trim();
+  if (!next) {
+    clearTomTomKey();
+    return;
+  }
+  commuteKeyProbeState = "pending";
+  renderCommuteProbe();
+  try {
+    const res = await fetch("/api/commute/probe", { headers: { "X-TomTom-Key": next } });
+    const data = await res.json();
+    if (data && data.ok) {
+      localStorage.setItem("mm_tomtom_api_key", next);
+      commuteKeyProbeState = "ok";
+      renderCommuteProbe();
+      loadCommute(true);
+    } else {
+      commuteKeyProbeState = "fail";
+      renderCommuteProbe();
+    }
+  } catch {
+    commuteKeyProbeState = "fail";
+    renderCommuteProbe();
+  }
+}
+
+function clearTomTomKey() {
+  localStorage.removeItem("mm_tomtom_api_key");
+  commuteKeyProbeState = "none";
+  const input = document.getElementById("commute-tomtom-key");
+  if (input) input.value = "";
+  renderCommuteProbe();
+  loadCommute(true);
+}
+
+async function refreshCommuteWidget(btn) {
+  if (btn) btn.classList.add("spinning");
+  try {
+    await loadCommute(true);
+  } finally {
+    if (btn) btn.classList.remove("spinning");
+  }
+}
+
 function openCommuteModal() {
+  setCommuteModalTab("routes");
   renderCommuteModal();
+  renderCommuteSettings();
   openModal("modal-commute");
 }
 
@@ -800,8 +1141,8 @@ function renderCommuteModal() {
   const listEl = document.getElementById("commute-saved-list");
   const origin = getCommuteOrigin();
   if (originEl) {
-    const tag = origin.source === "car" ? "Car location" : origin.source === "custom" ? "Custom origin" : "Dashboard city";
-    originEl.textContent = `From ${origin.name} (${tag})`;
+    const tag = origin.source === "car" ? "Car" : origin.source === "custom" ? "Custom" : "City";
+    originEl.textContent = `${origin.name} · ${tag}`;
   }
   if (originInput && document.activeElement !== originInput) {
     const custom = getCustomCommuteOrigin();
@@ -828,6 +1169,7 @@ function renderCommuteModal() {
       const r = d.route;
       const ok = r && r.ok;
       const eta = ok ? formatEtaTime(r.duration_min) : "";
+      const delay = ok && r.traffic_delay_min > 0 ? `+${r.traffic_delay_min}m` : "";
       const durText = ok ? `${r.duration_min} min` : "--";
       return `
         <div class="commute-dest-card">
@@ -841,6 +1183,7 @@ function renderCommuteModal() {
             />
             <div class="commute-dest-meta">
               <span>${ok ? `${r.distance_km} km` : "Route pending"}</span>
+              ${delay ? `<span>·</span><span class="commute-delay-badge">${delay}</span>` : ""}
               ${eta ? `<span>·</span><span style="color:#34d399;font-weight:600">Arrive ${eta}</span>` : ""}
             </div>
           </div>
@@ -888,7 +1231,7 @@ async function searchCommutePlaces(q) {
   const resEl = document.getElementById("commute-search-results");
   if (!resEl) return;
   try {
-    const res = await fetch(`/api/commute/search?q=${encodeURIComponent(q)}`);
+    const res = await fetch(`/api/commute/search?q=${encodeURIComponent(q)}`, { headers: tomtomHeaders() });
     const data = await res.json();
     const results = Array.isArray(data.results) ? data.results : [];
     resEl.style.display = "flex";
@@ -953,7 +1296,7 @@ async function searchCommuteOriginPlaces(q) {
   const resEl = document.getElementById("commute-origin-results");
   if (!resEl) return;
   try {
-    const res = await fetch(`/api/commute/search?q=${encodeURIComponent(q)}`);
+    const res = await fetch(`/api/commute/search?q=${encodeURIComponent(q)}`, { headers: tomtomHeaders() });
     const data = await res.json();
     const results = Array.isArray(data.results) ? data.results : [];
     resEl.style.display = "flex";
@@ -2595,7 +2938,7 @@ async function ensurePolestarChargers(ps, forceCenter = null) {
   };
   if (firstLoad) refreshWidgetsOfType("polestar");
   try {
-    const res = await fetch(`/api/polestar/chargers?lat=${target.lat}&lon=${target.lon}&radius_km=${radiusKm}`);
+    const res = await fetch(`/api/polestar/chargers?lat=${target.lat}&lon=${target.lon}&radius_km=${radiusKm}`, { headers: tomtomHeaders() });
     const data = await res.json();
     if (polestarChargersState.key !== key) return;
     polestarChargersState.loading = false;
@@ -2606,7 +2949,14 @@ async function ensurePolestarChargers(ps, forceCenter = null) {
       polestarMapView.zoom = refDist <= 0.8 ? 16 : refDist <= 2.0 ? 15 : 14;
     }
     if (firstLoad) {
-      refreshWidgetsOfType("polestar");
+      if (polestarMapLibreState.map && document.getElementById("polestar-charger-map-gl")) {
+        if (!polestarMapView.userMoved) {
+          polestarMapLibreState.map.easeTo({ zoom: polestarMapView.zoom, duration: 220 });
+        }
+        syncPolestarMapLibreMarkers();
+      } else {
+        refreshWidgetsOfType("polestar");
+      }
     } else {
       updatePolestarMapDom();
       if (polestarChargersState.popoverOpen) updatePolestarPopoverDom(null);
@@ -2659,11 +3009,188 @@ function tileXYToLatLon(x, y, zoom) {
   return { lat: (latRad * 180) / Math.PI, lon };
 }
 
-function zoomPolestarMap(delta) {
-  polestarMapView.zoom = Math.max(11, Math.min(18, polestarMapView.zoom + delta));
+let polestarZoomAnimId = null;
+let polestarMapLibreState = {
+  map: null,
+  container: null,
+  carMarker: null,
+  chargerMarkers: [],
+  fallbackUsed: false,
+  programmaticMove: false,
+};
+
+function polestarOsmRasterStyle() {
+  return {
+    version: 8,
+    sources: {
+      osm: {
+        type: "raster",
+        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        tileSize: 256,
+        attribution: "© OpenStreetMap",
+      },
+    },
+    layers: [{ id: "osm", type: "raster", source: "osm" }],
+  };
+}
+
+function polestarMapLibreStyle() {
+  const key = getTomTomKey();
+  if (!key) return { style: polestarOsmRasterStyle(), isOsm: true };
+  const theme = document.documentElement.getAttribute("data-theme") || "";
+  const isLight = theme === "daylight" || theme === "paper";
+  const mapStyle = isLight ? "2/basic_street-light" : "2/basic_street-dark";
+  return {
+    style: `https://api.tomtom.com/style/1/style/22.2.1-9?key=${encodeURIComponent(key)}&map=${mapStyle}`,
+    isOsm: false,
+  };
+}
+
+function syncPolestarMapLibreMarkers() {
+  const map = polestarMapLibreState.map;
+  if (!map || !window.maplibregl) return;
+
+  if (polestarMapLibreState.carMarker) {
+    polestarMapLibreState.carMarker.remove();
+    polestarMapLibreState.carMarker = null;
+  }
+  const car = getPolestarTargetCoords(liveData.polestar);
+  if (car.lat != null && car.lon != null) {
+    const el = document.createElement("div");
+    el.className = "car-map-pin";
+    el.title = "Polestar 2 Location";
+    polestarMapLibreState.carMarker = new window.maplibregl.Marker({ element: el, anchor: "center" })
+      .setLngLat([car.lon, car.lat])
+      .addTo(map);
+  }
+
+  polestarMapLibreState.chargerMarkers.forEach((m) => m.remove());
+  polestarMapLibreState.chargerMarkers = [];
+
+  const list = polestarChargersState.chargers || [];
+  const selIdx = Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1));
+  list.forEach((c, idx) => {
+    const hasAvail = c.available != null && c.capacity != null;
+    const dotColor = hasAvail ? (c.available > 0 ? "#4ade80" : "#f59e0b") : "#4ade80";
+    const label = hasAvail ? `${c.available}/${c.capacity}` : (c.capacity ? `${c.capacity}⚡` : "EV");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `charger-pin ${idx === selIdx && polestarChargersState.popoverOpen ? "selected" : ""}`;
+    btn.title = c.name || "EV Charger";
+    btn.innerHTML = `<span class="pin-dot" style="background:${dotColor}"></span>${escapeHtml(label)}`;
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      selectPolestarCharger(idx, btn);
+    };
+    const marker = new window.maplibregl.Marker({ element: btn, anchor: "center" })
+      .setLngLat([c.lon, c.lat])
+      .addTo(map);
+    polestarMapLibreState.chargerMarkers.push(marker);
+  });
+}
+
+function mountPolestarMapLibre() {
+  const container = document.getElementById("polestar-charger-map-gl");
+  if (!container || !window.maplibregl) return;
+  if (polestarMapLibreState.map && polestarMapLibreState.container === container) {
+    polestarMapLibreState.map.resize();
+    syncPolestarMapLibreMarkers();
+    return;
+  }
+  if (polestarMapLibreState.map) {
+    try { polestarMapLibreState.map.remove(); } catch {}
+    polestarMapLibreState.map = null;
+  }
+  const car = getPolestarTargetCoords(liveData.polestar);
+  const viewLat = polestarMapView.lat ?? car.lat;
+  const viewLon = polestarMapView.lon ?? car.lon;
+  if (viewLat == null || viewLon == null) return;
+
+  polestarMapLibreState.fallbackUsed = false;
+  polestarMapLibreState.programmaticMove = true;
+  polestarMapLibreState.container = container;
+  const styleInfo = polestarMapLibreStyle();
+  container.classList.toggle("osm-fallback", styleInfo.isOsm);
+  const map = new window.maplibregl.Map({
+    container,
+    style: styleInfo.style,
+    center: [viewLon, viewLat],
+    zoom: polestarMapView.zoom,
+    minZoom: 10,
+    maxZoom: 18,
+    attributionControl: true,
+    dragRotate: false,
+    pitchWithRotate: false,
+  });
+  polestarMapLibreState.map = map;
+
+  map.on("error", (ev) => {
+    const status = ev?.error?.status;
+    const fatal = !map.isStyleLoaded() || status === 401 || status === 403 || status === 404;
+    if (fatal && !polestarMapLibreState.fallbackUsed && getTomTomKey()) {
+      polestarMapLibreState.fallbackUsed = true;
+      container.classList.add("osm-fallback");
+      map.setStyle(polestarOsmRasterStyle());
+    }
+  });
+  map.on("move", () => {
+    if (polestarChargersState.popoverOpen) positionPolestarPopover();
+  });
+  map.on("moveend", () => {
+    const c = map.getCenter();
+    polestarMapView.lat = c.lat;
+    polestarMapView.lon = c.lng;
+    polestarMapView.zoom = map.getZoom();
+    if (!polestarMapLibreState.programmaticMove) {
+      polestarMapView.userMoved = true;
+      scheduleChargersRefetch();
+    }
+    polestarMapLibreState.programmaticMove = false;
+  });
+  map.on("load", () => {
+    syncPolestarMapLibreMarkers();
+    if (polestarChargersState.popoverOpen) positionPolestarPopover();
+  });
+  syncPolestarMapLibreMarkers();
+}
+
+function setPolestarMapZoom(nextZoom) {
+  polestarMapView.zoom = Math.max(11, Math.min(18, nextZoom));
   polestarMapView.userMoved = true;
+  if (polestarMapLibreState.map) {
+    polestarMapLibreState.map.zoomTo(polestarMapView.zoom, { duration: 180 });
+    return;
+  }
   updatePolestarMapDom();
   scheduleChargersRefetch();
+}
+
+function zoomPolestarMap(delta) {
+  if (polestarMapLibreState.map) {
+    const target = Math.max(10, Math.min(18, polestarMapLibreState.map.getZoom() + delta));
+    polestarMapView.userMoved = true;
+    polestarMapLibreState.map.zoomTo(target, { duration: 220 });
+    return;
+  }
+  if (polestarZoomAnimId) cancelAnimationFrame(polestarZoomAnimId);
+  const startZoom = polestarMapView.zoom;
+  const targetZoom = Math.max(11, Math.min(18, startZoom + delta));
+  const startTime = performance.now();
+  const duration = 180;
+  const step = (now) => {
+    const t = Math.min(1, (now - startTime) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    polestarMapView.zoom = startZoom + (targetZoom - startZoom) * eased;
+    polestarMapView.userMoved = true;
+    updatePolestarMapDom();
+    if (t < 1) {
+      polestarZoomAnimId = requestAnimationFrame(step);
+    } else {
+      polestarZoomAnimId = null;
+      scheduleChargersRefetch();
+    }
+  };
+  polestarZoomAnimId = requestAnimationFrame(step);
 }
 
 function recenterPolestarMap() {
@@ -2671,8 +3198,14 @@ function recenterPolestarMap() {
   if (car.lat == null || car.lon == null) return;
   polestarMapView.lat = car.lat;
   polestarMapView.lon = car.lon;
-  polestarMapView.zoom = 16;
+  polestarMapView.zoom = 15.5;
   polestarMapView.userMoved = false;
+  if (polestarMapLibreState.map) {
+    polestarMapLibreState.programmaticMove = true;
+    polestarMapLibreState.map.flyTo({ center: [car.lon, car.lat], zoom: 15.5, duration: 400 });
+    ensurePolestarChargers(liveData.polestar, car);
+    return;
+  }
   updatePolestarMapDom();
   ensurePolestarChargers(liveData.polestar, car);
 }
@@ -2724,28 +3257,67 @@ function startPolestarMapPan(ev) {
 function onPolestarMapWheel(ev) {
   ev.preventDefault();
   ev.stopPropagation();
-  const delta = ev.deltaY < 0 ? 1 : -1;
-  zoomPolestarMap(delta);
+  if (polestarZoomAnimId) {
+    cancelAnimationFrame(polestarZoomAnimId);
+    polestarZoomAnimId = null;
+  }
+  const raw = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
+  const step = Math.max(-0.14, Math.min(0.14, -raw * (ev.ctrlKey ? 0.008 : 0.0022)));
+  if (Math.abs(step) > 0.0005) {
+    setPolestarMapZoom(polestarMapView.zoom + step);
+  }
+}
+
+function polestarMapTileInfo(z, x, y) {
+  const key = getTomTomKey();
+  if (key) {
+    const theme = document.documentElement.getAttribute("data-theme") || "";
+    const style = theme === "daylight" || theme === "paper" ? "main" : "night";
+    return {
+      url: `https://api.tomtom.com/map/1/tile/basic/${style}/${z}/${x}/${y}.png?key=${encodeURIComponent(key)}`,
+      isOsm: false,
+    };
+  }
+  return {
+    url: `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+    isOsm: true,
+  };
+}
+
+function polestarMapTileFallback(img, z, x, y) {
+  if (!img || img.dataset.osmFallback) return;
+  img.dataset.osmFallback = "1";
+  img.classList.add("osm-tile");
+  img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+  const attr = img.closest(".charger-map")?.querySelector(".charger-map-attr");
+  if (attr) attr.textContent = "© OpenStreetMap";
 }
 
 function buildPolestarMapInnerHtml(viewLat, viewLon, zoom) {
   const car = getPolestarTargetCoords(liveData.polestar);
+  const tileZ = Math.round(zoom);
+  const scale = Math.pow(2, zoom - tileZ);
+  const tileCenter = latLonToTileXY(viewLat, viewLon, tileZ);
   const center = latLonToTileXY(viewLat, viewLon, zoom);
-  const baseTileX = Math.floor(center.x);
-  const baseTileY = Math.floor(center.y);
-  const fracX = (center.x - baseTileX) * 256;
-  const fracY = (center.y - baseTileY) * 256;
+  const baseTileX = Math.floor(tileCenter.x);
+  const baseTileY = Math.floor(tileCenter.y);
+  const fracX = (tileCenter.x - baseTileX) * 256;
+  const fracY = (tileCenter.y - baseTileY) * 256;
 
-  let tilesHtml = "";
+  let innerTiles = "";
   for (let dy = -2; dy <= 2; dy++) {
     for (let dx = -2; dx <= 2; dx++) {
       const tx = baseTileX + dx;
       const ty = baseTileY + dy;
       const leftPx = (dx * 256 - fracX).toFixed(1);
       const topPx = (dy * 256 - fracY).toFixed(1);
-      tilesHtml += `<img class="charger-map-tile" data-tile="${zoom}/${tx}/${ty}" src="https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png" alt="" draggable="false" style="left:calc(50% + ${leftPx}px);top:calc(50% + ${topPx}px)" />`;
+      const tile = polestarMapTileInfo(tileZ, tx, ty);
+      const cls = tile.isOsm ? "charger-map-tile osm-tile" : "charger-map-tile";
+      const onErr = tile.isOsm ? "" : ` onerror="polestarMapTileFallback(this,${tileZ},${tx},${ty})"`;
+      innerTiles += `<img class="${cls}" data-tile="${tileZ}/${tx}/${ty}" src="${tile.url}"${onErr} alt="" draggable="false" style="left:calc(50% + ${leftPx}px);top:calc(50% + ${topPx}px)" />`;
     }
   }
+  const tilesHtml = `<div class="charger-map-tile-layer" data-z="${tileZ}" style="z-index:1;transform:scale(${scale.toFixed(4)})">${innerTiles}</div>`;
 
   let carPinHtml = "";
   if (car.lat != null && car.lon != null) {
@@ -2764,35 +3336,94 @@ function buildPolestarMapInnerHtml(viewLat, viewLon, zoom) {
       const dyPx = ((pt.y - center.y) * 256).toFixed(1);
       const hasAvail = c.available != null && c.capacity != null;
       const dotColor = hasAvail ? (c.available > 0 ? "#4ade80" : "#f59e0b") : "#4ade80";
-      const label = hasAvail ? `${c.available}/${c.capacity}` : "EV";
+      const label = hasAvail ? `${c.available}/${c.capacity}` : (c.capacity ? `${c.capacity}⚡` : "EV");
       return `<button type="button" class="charger-pin ${idx === selIdx && polestarChargersState.popoverOpen ? "selected" : ""}" style="left:calc(50% + ${dxPx}px);top:calc(50% + ${dyPx}px)" onclick="event.stopPropagation(); selectPolestarCharger(${idx}, this)" title="${escapeHtml(c.name)}"><span class="pin-dot" style="background:${dotColor}"></span>${escapeHtml(label)}</button>`;
     })
     .join("");
 
-  return { tilesHtml, carPinHtml, pinsHtml };
+  return { tilesHtml, carPinHtml, pinsHtml, tileScale: scale };
 }
 
 function updatePolestarMapDom() {
   const mapEl = document.getElementById("polestar-charger-map");
   if (!mapEl || polestarMapView.lat == null || polestarMapView.lon == null) return;
+  if (polestarMapLibreState.map && document.getElementById("polestar-charger-map-gl")) {
+    syncPolestarMapLibreMarkers();
+    if (polestarChargersState.popoverOpen) positionPolestarPopover();
+    return;
+  }
   const viewLat = polestarMapView.lat;
   const viewLon = polestarMapView.lon;
   const zoom = polestarMapView.zoom;
-  const center = latLonToTileXY(viewLat, viewLon, zoom);
+  const tileZ = Math.round(zoom);
+  const scale = Math.pow(2, zoom - tileZ);
+  const center = latLonToTileXY(viewLat, viewLon, tileZ);
   const baseTileX = Math.floor(center.x);
   const baseTileY = Math.floor(center.y);
   const fracX = (center.x - baseTileX) * 256;
   const fracY = (center.y - baseTileY) * 256;
 
-  // Reconcile tile <img> elements in place so existing tiles never flicker
+  // Cross-fade LOD layers: keep previous tileZ layer underneath until active tileZ tiles finish loading
   const tilesLayer = mapEl.querySelector(".charger-map-tiles");
   if (tilesLayer) {
+    // Drop any stale layers other than the current active layer and the new tileZ
+    const allLayers = Array.from(tilesLayer.querySelectorAll(".charger-map-tile-layer"));
+    let activeLayer = allLayers.find((l) => Number(l.dataset.z) === tileZ);
+    allLayers.forEach((l) => {
+      const lz = Number(l.dataset.z);
+      if (lz === tileZ) return;
+      // Keep at most one background layer; remove older ones
+      if (l.dataset.role === "bg") {
+        // Keep if it's the most recent other layer and we're creating a new one
+        if (activeLayer) l.remove();
+      } else {
+        l.dataset.role = "bg";
+        l.style.zIndex = "0";
+      }
+    });
+    // Ensure at most one background layer exists
+    const bgLayers = Array.from(tilesLayer.querySelectorAll('.charger-map-tile-layer[data-role="bg"]'));
+    while (bgLayers.length > 1) {
+      bgLayers.shift().remove();
+    }
+    // Reposition & rescale any remaining background layer to match current viewLat/viewLon/zoom
+    tilesLayer.querySelectorAll('.charger-map-tile-layer[data-role="bg"]').forEach((bg) => {
+      const bgZ = Number(bg.dataset.z);
+      const bgScale = Math.pow(2, zoom - bgZ);
+      bg.style.transform = `scale(${bgScale.toFixed(4)})`;
+      const bgCenter = latLonToTileXY(viewLat, viewLon, bgZ);
+      const bgBx = Math.floor(bgCenter.x);
+      const bgBy = Math.floor(bgCenter.y);
+      const bgFx = (bgCenter.x - bgBx) * 256;
+      const bgFy = (bgCenter.y - bgBy) * 256;
+      bg.querySelectorAll(".charger-map-tile").forEach((img) => {
+        const parts = (img.dataset.tile || "").split("/");
+        if (parts.length === 3) {
+          const dx = Number(parts[1]) - bgBx;
+          const dy = Number(parts[2]) - bgBy;
+          img.style.left = `calc(50% + ${(dx * 256 - bgFx).toFixed(1)}px)`;
+          img.style.top = `calc(50% + ${(dy * 256 - bgFy).toFixed(1)}px)`;
+        }
+      });
+    });
+
+    if (!activeLayer) {
+      activeLayer = document.createElement("div");
+      activeLayer.className = "charger-map-tile-layer";
+      activeLayer.dataset.z = String(tileZ);
+      activeLayer.style.zIndex = "1";
+      tilesLayer.appendChild(activeLayer);
+    }
+    delete activeLayer.dataset.role;
+    activeLayer.style.zIndex = "1";
+    activeLayer.style.transform = `scale(${scale.toFixed(4)})`;
+
     const needed = new Map();
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         const tx = baseTileX + dx;
         const ty = baseTileY + dy;
-        const key = `${zoom}/${tx}/${ty}`;
+        const key = `${tileZ}/${tx}/${ty}`;
         needed.set(key, {
           tx,
           ty,
@@ -2802,7 +3433,7 @@ function updatePolestarMapDom() {
       }
     }
     const existing = new Map();
-    tilesLayer.querySelectorAll(".charger-map-tile").forEach((img) => {
+    activeLayer.querySelectorAll(".charger-map-tile").forEach((img) => {
       const k = img.dataset.tile;
       if (!needed.has(k)) {
         img.remove();
@@ -2810,20 +3441,44 @@ function updatePolestarMapDom() {
         existing.set(k, img);
       }
     });
+
+    const checkCleanupBg = () => {
+      const imgs = Array.from(activeLayer.querySelectorAll(".charger-map-tile"));
+      if (imgs.length && imgs.every((im) => im.complete)) {
+        setTimeout(() => {
+          if (Math.round(polestarMapView.zoom) === tileZ) {
+            tilesLayer.querySelectorAll('.charger-map-tile-layer[data-role="bg"]').forEach((bg) => bg.remove());
+          }
+        }, 380);
+      }
+    };
+
     needed.forEach((info, key) => {
       let img = existing.get(key);
       if (!img) {
+        const tile = polestarMapTileInfo(tileZ, info.tx, info.ty);
         img = document.createElement("img");
-        img.className = "charger-map-tile";
+        img.className = tile.isOsm ? "charger-map-tile osm-tile" : "charger-map-tile";
         img.dataset.tile = key;
-        img.src = `https://tile.openstreetmap.org/${zoom}/${info.tx}/${info.ty}.png`;
+        img.style.opacity = "0";
+        img.onload = () => {
+          requestAnimationFrame(() => {
+            img.style.opacity = "1";
+          });
+          checkCleanupBg();
+        };
+        if (!tile.isOsm) {
+          img.onerror = () => polestarMapTileFallback(img, tileZ, info.tx, info.ty);
+        }
+        img.src = tile.url;
         img.alt = "";
         img.draggable = false;
-        tilesLayer.appendChild(img);
+        activeLayer.appendChild(img);
       }
       img.style.left = info.left;
       img.style.top = info.top;
     });
+    checkCleanupBg();
   }
 
   const pinsLayer = mapEl.querySelector(".charger-map-pins");
@@ -2844,12 +3499,19 @@ function positionPolestarPopover() {
   const c = list[Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1))];
   if (!c || polestarMapView.lat == null || polestarMapView.lon == null) return;
 
-  const center = latLonToTileXY(polestarMapView.lat, polestarMapView.lon, polestarMapView.zoom);
-  const pt = latLonToTileXY(c.lat, c.lon, polestarMapView.zoom);
   const mapW = mapEl.clientWidth || 400;
   const mapH = mapEl.clientHeight || 300;
-  const pinX = mapW / 2 + (pt.x - center.x) * 256;
-  const pinY = mapH / 2 + (pt.y - center.y) * 256;
+  let pinX, pinY;
+  if (polestarMapLibreState.map && document.getElementById("polestar-charger-map-gl")) {
+    const projected = polestarMapLibreState.map.project([c.lon, c.lat]);
+    pinX = projected.x;
+    pinY = projected.y;
+  } else {
+    const center = latLonToTileXY(polestarMapView.lat, polestarMapView.lon, polestarMapView.zoom);
+    const pt = latLonToTileXY(c.lat, c.lon, polestarMapView.zoom);
+    pinX = mapW / 2 + (pt.x - center.x) * 256;
+    pinY = mapH / 2 + (pt.y - center.y) * 256;
+  }
 
   const popW = pop.offsetWidth || 250;
   const popH = pop.offsetHeight || 112;
@@ -2899,6 +3561,14 @@ function updatePolestarPopoverDom(fromRect = null) {
   }
 }
 
+function fmtDurationMins(mins) {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
 function renderPolestarChargerPopover() {
   if (!polestarChargersState.popoverOpen) return "";
   const list = polestarChargersState.chargers || [];
@@ -2934,8 +3604,21 @@ function renderPolestarChargersPanel(ps) {
   const car = getPolestarTargetCoords(ps);
   const viewLat = polestarMapView.lat ?? car.lat;
   const viewLon = polestarMapView.lon ?? car.lon;
-  if (polestarChargersState.loading || viewLat == null || viewLon == null) {
-    return `<div class="charger-map-empty muted">Finding closest chargers…</div>`;
+  if (viewLat == null || viewLon == null) {
+    return `<div class="charger-map-empty muted">Locating car…</div>`;
+  }
+  if (window.maplibregl) {
+    return `
+      <div id="polestar-charger-map" class="charger-map">
+        <div id="polestar-charger-map-gl" class="charger-map-canvas"></div>
+        <div class="charger-map-controls">
+          <button type="button" class="charger-map-ctrl-btn" title="Zoom in" onclick="event.stopPropagation(); zoomPolestarMap(0.75)">+</button>
+          <button type="button" class="charger-map-ctrl-btn" title="Zoom out" onclick="event.stopPropagation(); zoomPolestarMap(-0.75)">−</button>
+          <button type="button" class="charger-map-ctrl-btn" title="Center on car" onclick="event.stopPropagation(); recenterPolestarMap()">⌖</button>
+        </div>
+        ${renderPolestarChargerPopover()}
+      </div>
+    `;
   }
   const { tilesHtml, carPinHtml, pinsHtml } = buildPolestarMapInnerHtml(viewLat, viewLon, polestarMapView.zoom);
 
@@ -2949,7 +3632,7 @@ function renderPolestarChargersPanel(ps) {
         <button type="button" class="charger-map-ctrl-btn" title="Center on car" onclick="event.stopPropagation(); recenterPolestarMap()">⌖</button>
       </div>
       ${renderPolestarChargerPopover()}
-      <span class="charger-map-attr">© OpenStreetMap</span>
+      <span class="charger-map-attr">${getTomTomKey() ? "© TomTom" : "© OpenStreetMap"}</span>
     </div>
   `;
 }
@@ -2966,14 +3649,14 @@ function populateWidgetContent(tile, w) {
   const header = (label, extra = "") => `
     <div class="widget-head">
       <span class="label">${label}</span>
-      <div style="display:flex;align-items:center;gap:6px">${extra}${removeBtn}</div>
+      <div class="widget-head-extra">${extra}${removeBtn}</div>
     </div>
   `;
 
   if (w.type === "clock") {
     tile.innerHTML = `
       ${header("LOCAL TIME")}
-      <div style="margin:auto 0">
+      <div class="clock-body" style="margin:auto 0;min-width:0">
         <div><span class="w-clock-time" data-bind="hm">${liveData.hm}</span><span class="w-clock-sec" data-bind="sec">${liveData.sec}</span></div>
         <div class="w-clock-date" data-bind="date">${liveData.date}</div>
       </div>
@@ -2992,19 +3675,21 @@ function populateWidgetContent(tile, w) {
     }
     tile.innerHTML = `
       ${header("WEATHER", warningPills.join(""))}
-      <div style="margin:auto 0">
+      <div class="w-weather-body">
         <div class="w-weather-temp">${escapeHtml(wData.temp_c || "--°C")}</div>
-        <div class="muted" style="font-size:13px;margin-top:4px">${escapeHtml(wData.description || "")}</div>
-        <div class="muted" style="font-size:12px">Wind ${escapeHtml(wData.wind_kmh || "-- km/h")}</div>
+        <div class="w-weather-meta">
+          <div class="w-weather-desc muted">${escapeHtml(wData.description || "")}</div>
+          <div class="w-weather-wind muted">Wind ${escapeHtml(wData.wind_kmh || "-- km/h")}</div>
+        </div>
       </div>
-      <div class="muted" style="font-size:11px">${escapeHtml(currentCityName())} · Tap for hourly outlook</div>
+      <div class="w-weather-foot muted">${escapeHtml(currentCityName())} · Tap for hourly outlook</div>
     `;
   } else if (w.type === "polestar") {
     const ps = liveData.polestar;
     const connected = ps && ps.connected;
     const title = connected && ps.model ? ps.model.toUpperCase() : "POLESTAR 2";
     const socPct = connected && ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : 78;
-    const isLowBattery = Boolean(connected && ps.battery_pct != null && socPct <= 20);
+    const isLowBattery = Boolean(connected && ps.battery_pct != null && socPct <= 20 && ps.charger_connected !== true);
     const isChargeComplete = Boolean(connected && ps.charging_status === "Complete");
 
     tile.classList.remove("polestar-alert-low", "polestar-alert-complete");
@@ -3036,7 +3721,7 @@ function populateWidgetContent(tile, w) {
       if (ps.charging_status === "Charging" && ps.charging_power_kw) {
         badgeText = `Charging · ${ps.charging_power_kw} kW`;
       } else if (ps.charging_status === "Charging" && ps.time_to_full_min) {
-        badgeText = `Charging · ${ps.time_to_full_min}m`;
+        badgeText = `Charging · Ready at ${formatEtaTime(ps.time_to_full_min)}`;
       } else if (isLowBattery) {
         badgeText = "⚠ Low Battery";
         badgeClass = "low";
@@ -3070,25 +3755,37 @@ function populateWidgetContent(tile, w) {
       const odoShort = connected && ps.odometer_km != null ? `${ps.odometer_km.toLocaleString()} km` : "-- km";
       const plugText = connected ? (ps.charging_status || "Unplugged") : "Demo";
       const locShort = connected && ps.location_address ? ps.location_address : currentCityName();
+      const topStripHtml = `
+        <div class="car-strip-head">
+          <div class="car-strip-main">
+            <span class="widget-title">${escapeHtml(title)}</span>
+            <span class="car-morph-soc" style="${isLowThreshold ? "color:#fbbf24" : ""}">${socPct}%</span>
+            <span class="muted" style="font-size:12px">· ${escapeHtml(rangeStr.replace(" range", ""))}</span>
+            <span class="car-inline-status muted">· ${escapeHtml(plugText)}</span>
+          </div>
+          <div class="car-strip-meta">
+            <span class="muted" style="font-size:11px">${escapeHtml(odoShort)}</span>
+            <span class="muted" style="font-size:11px">·</span>
+            <span class="muted car-strip-loc" title="${escapeHtml(locShort)}">${escapeHtml(locShort)}</span>
+            ${morphBtnHtml}
+            <button class="chip sp-expand-btn" title="Polestar Details" onclick="event.stopPropagation(); openPolestarModal()">⤢</button>
+          </div>
+        </div>
+        <div class="soc-bar-track" style="height:4px;margin:0"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
+      `;
+      const existingGl = tile.querySelector("#polestar-charger-map-gl");
+      if (polestarMapLibreState.map && existingGl && polestarMapLibreState.container === existingGl) {
+        const stripEl = tile.querySelector(".car-morph-top-strip");
+        if (stripEl) stripEl.innerHTML = topStripHtml;
+        const barEl = tile.querySelector(".spotify-morph-stage-bar");
+        if (barEl) barEl.className = `spotify-morph-stage-bar ${stageClass}`;
+        syncPolestarMapLibreMarkers();
+        return;
+      }
       tile.innerHTML = `
         <div class="car-morph-split">
           <div class="car-morph-top-strip">
-            <div class="car-strip-head">
-              <div class="car-strip-main">
-                <span class="widget-title">${escapeHtml(title)}</span>
-                <span class="car-morph-soc" style="${isLowThreshold ? "color:#fbbf24" : ""}">${socPct}%</span>
-                <span class="muted" style="font-size:12px">· ${escapeHtml(rangeStr.replace(" range", ""))}</span>
-                <span class="car-inline-status muted">· ${escapeHtml(plugText)}</span>
-              </div>
-              <div class="car-strip-meta">
-                <span class="muted" style="font-size:11px">${escapeHtml(odoShort)}</span>
-                <span class="muted" style="font-size:11px">·</span>
-                <span class="muted car-strip-loc" title="${escapeHtml(locShort)}">${escapeHtml(locShort)}</span>
-                ${morphBtnHtml}
-                <button class="chip sp-expand-btn" title="Polestar Details" onclick="event.stopPropagation(); openPolestarModal()">⤢</button>
-              </div>
-            </div>
-            <div class="soc-bar-track" style="height:4px;margin:0"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
+            ${topStripHtml}
           </div>
           <div class="car-morph-right">
             ${renderPolestarChargersPanel(ps)}
@@ -3097,6 +3794,7 @@ function populateWidgetContent(tile, w) {
         <div class="spotify-morph-stage-bar ${stageClass}"></div>
       `;
       if (polestarChargersState.popoverOpen) positionPopoverAfterRender();
+      requestAnimationFrame(() => mountPolestarMapLibre());
       return;
     }
 
@@ -3331,13 +4029,13 @@ function populateWidgetContent(tile, w) {
     tile.onclick = () => { if (!editMode) openBambuModal(); };
     tile.innerHTML = `
       ${header((b && b.model ? b.model : "Bambu Lab").toUpperCase(), `<span class="fit-badge ${online ? "ok" : "warn"}">${online ? "● Online" : "● Offline"}</span>`)}
-      <div>
-        <div style="font-size:15px;font-weight:600">${escapeHtml(statusText)}</div>
+      <div class="bambu-center">
+        <div class="bambu-status">${escapeHtml(statusText)}</div>
         ${printing ? `<div class="bambu-progress-track"><div class="bambu-progress-fill" style="width:${pct}%"></div></div>` : ""}
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+      <div class="bambu-foot">
         <div class="bambu-ams-dots" title="AMS Lite">${trays}</div>
-        <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums">${online ? `${b.nozzle_temp.toFixed(0)}° / ${b.bed_temp.toFixed(0)}°` : "Tap to scan"}</div>
+        <div class="bambu-temps muted">${online ? `${b.nozzle_temp.toFixed(0)}° / ${b.bed_temp.toFixed(0)}°` : "Tap to scan"}</div>
       </div>
     `;
   } else if (w.type === "pihole") {
@@ -3351,12 +4049,12 @@ function populateWidgetContent(tile, w) {
           <circle cx="18" cy="18" r="14" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="4"></circle>
           <circle cx="18" cy="18" r="14" fill="none" stroke="#34d399" stroke-width="4" stroke-dasharray="88" stroke-dashoffset="${dashOffset}" stroke-linecap="round"></circle>
         </svg>
-        <div>
-          <div style="font-size:20px;font-weight:700;color:#34d399;line-height:1.1">${escapeHtml(liveData.pihole.blocked_pct)}</div>
-          <div class="muted" style="font-size:11px">Blocked</div>
+        <div style="min-width:0">
+          <div class="pihole-pct">${escapeHtml(liveData.pihole.blocked_pct)}</div>
+          <div class="pihole-sub muted">Blocked</div>
         </div>
       </div>
-      <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums">${escapeHtml(liveData.pihole.total_queries)} queries today</div>
+      <div class="pihole-queries muted">${escapeHtml(liveData.pihole.total_queries)} queries today</div>
     `;
   } else if (w.type === "calendar") {
     tile.classList.add("clickable");
@@ -3406,12 +4104,12 @@ function populateWidgetContent(tile, w) {
         `;
       }
       return `
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <div>
+        <div class="cal-cols">
+          <div style="min-width:0">
             <div class="cal-sec-label">Today</div>
             ${renderAgendaRows(todayEvents, maxToday, compact, "Clear")}
           </div>
-          <div style="border-top:1px solid var(--border);padding-top:6px">
+          <div class="cal-tomorrow-col" style="min-width:0">
             <div class="cal-sec-label">Tomorrow</div>
             ${renderAgendaRows(tomorrowEvents, maxTmrw, compact, "Clear")}
           </div>
@@ -3448,23 +4146,26 @@ function populateWidgetContent(tile, w) {
     tile.onclick = () => { if (!editMode) openModal("modal-wifi"); };
     tile.innerHTML = `
       ${header("WI-FI QR")}
-      <div style="display:flex;align-items:center;gap:10px;min-height:0;flex:1">
-        <div class="w-qr-mini" style="background:#fff;padding:4px;border-radius:8px;height:100%;aspect-ratio:1/1">${liveData.wifi.svg}</div>
-        <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(liveData.wifi.ssid)}</div>
+      <div class="w-wifi-body">
+        <div class="w-qr-mini">${liveData.wifi.svg}</div>
+        <div class="w-wifi-info">
+          <div class="w-wifi-ssid muted">${escapeHtml(liveData.wifi.ssid)}</div>
+          <div class="w-wifi-hint muted">Scan camera to join network</div>
+        </div>
       </div>
     `;
   } else if (w.type === "printables") {
     tile.classList.add("clickable");
     tile.onclick = () => { if (!editMode) showScreen("printables"); };
     tile.innerHTML = `
-      ${header("3D MODELS", `<span class="link-accent" style="font-size:11px">Browse →</span>`)}
-      <div style="display:flex;align-items:center;gap:12px">
+      ${header("3D MODELS", `<span class="link-accent printables-browse">Browse →</span>`)}
+      <div class="printables-body">
         <div class="printables-icon-box" aria-hidden="true">
-          <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
+          <svg width="52%" height="52%" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
         </div>
-        <div style="min-width:0">
-          <div style="font-size:15px;font-weight:600">Browse 3D Models</div>
-          <div class="muted" style="font-size:12px">MakerWorld &amp; Printables</div>
+        <div class="printables-text">
+          <div class="printables-title">Browse 3D Models</div>
+          <div class="printables-sub muted">MakerWorld &amp; Printables</div>
         </div>
       </div>
     `;
@@ -3478,11 +4179,12 @@ function populateWidgetContent(tile, w) {
     const renderRouteItem = (rItem, isPrimary) => {
       const ok = rItem.route && rItem.route.ok;
       const eta = ok ? formatEtaTime(rItem.route.duration_min) : "";
+      const delay = ok && rItem.route.traffic_delay_min > 0 ? ` · +${rItem.route.traffic_delay_min}m` : "";
       return `
         <div class="commute-item ${isPrimary ? "" : "secondary"}">
           <div class="commute-item-left">
             <span class="${isPrimary ? "commute-p-name" : "commute-s-name"}">${escapeHtml(rItem.name)}</span>
-            <span class="${isPrimary ? "commute-p-dist" : "commute-s-dist"}">${ok ? `${rItem.route.distance_km} km` : "Route pending"}</span>
+            <span class="${isPrimary ? "commute-p-dist" : "commute-s-dist"}">${ok ? `${rItem.route.distance_km} km${delay}` : "Route pending"}</span>
           </div>
           <div class="commute-item-right">
             <span class="${isPrimary ? "commute-p-eta" : "commute-s-eta"}">${ok ? `${rItem.route.duration_min} min` : "--"}</span>
@@ -3492,7 +4194,7 @@ function populateWidgetContent(tile, w) {
       `;
     };
     tile.innerHTML = `
-      ${header("COMMUTE")}
+      ${header("COMMUTE", `<button type="button" class="widget-refresh-btn" title="Refresh routes" aria-label="Refresh routes" onclick="event.stopPropagation(); refreshCommuteWidget(this)">↻</button>`)}
       ${
         primary
           ? `
@@ -3504,7 +4206,7 @@ function populateWidgetContent(tile, w) {
             </div>
             <div class="commute-foot">
               <span class="commute-foot-origin">From ${escapeHtml(originName)}</span>
-              <span style="flex-shrink:0">Tap to edit</span>
+              <span class="commute-foot-tap" style="flex-shrink:0">Tap to edit</span>
             </div>
           `
           : `
@@ -3526,22 +4228,24 @@ function populateWidgetContent(tile, w) {
     const statusCls = n.status === "Healthy" ? "complete" : n.status === "Offline" || n.status === "Degraded" ? "low" : "";
     tile.innerHTML = `
       ${header("NETWORK SPEED", `<span class="charge-badge ${statusCls}" style="font-size:10px">${escapeHtml(n.status || "Idle")}</span>`)}
-      <div style="margin:auto 0">
-        <div class="commute-big">${n.download_mbps != null ? n.download_mbps : "--"}<span class="commute-unit">Mbps</span></div>
-        <div class="muted" style="font-size:12px;margin-top:4px">${n.testing ? "Testing now..." : escapeHtml(formatRelativeUnix(n.tested_unix))}</div>
-      </div>
-      <div class="net-metrics-grid">
-        <div class="net-metric-box">
-          <div class="net-metric-label">Ping</div>
-          <div class="net-metric-val">${n.ping_ms != null ? `${n.ping_ms} ms` : "--"}</div>
+      <div class="net-body">
+        <div class="net-hero">
+          <div class="commute-big">${n.download_mbps != null ? n.download_mbps : "--"}<span class="commute-unit">Mbps</span></div>
+          <div class="net-tested muted">${n.testing ? "Testing now..." : escapeHtml(formatRelativeUnix(n.tested_unix))}</div>
         </div>
-        <div class="net-metric-box">
-          <div class="net-metric-label">Jitter</div>
-          <div class="net-metric-val">${n.jitter_ms != null ? `${n.jitter_ms} ms` : "--"}</div>
-        </div>
-        <div class="net-metric-box">
-          <div class="net-metric-label">Loss</div>
-          <div class="net-metric-val">${n.loss_pct != null ? `${n.loss_pct}%` : "--"}</div>
+        <div class="net-metrics-grid">
+          <div class="net-metric-box">
+            <div class="net-metric-label">Ping</div>
+            <div class="net-metric-val">${n.ping_ms != null ? `${n.ping_ms} ms` : "--"}</div>
+          </div>
+          <div class="net-metric-box">
+            <div class="net-metric-label">Jitter</div>
+            <div class="net-metric-val">${n.jitter_ms != null ? `${n.jitter_ms} ms` : "--"}</div>
+          </div>
+          <div class="net-metric-box">
+            <div class="net-metric-label">Loss</div>
+            <div class="net-metric-val">${n.loss_pct != null ? `${n.loss_pct}%` : "--"}</div>
+          </div>
         </div>
       </div>
     `;
@@ -4522,7 +5226,22 @@ function renderPolestarModal() {
     badge.textContent = "● Connected";
     if (title) title.textContent = ps.model || "Polestar 2";
     if (vinEl) vinEl.textContent = ps.vin ? `VIN ${ps.vin}` : "";
-    if (details) details.textContent = "";
+    if (details) {
+      const extraParts = [];
+      if (ps.charger_connected === true) extraParts.push("Cable: Plugged In");
+      else if (ps.charger_connected === false) extraParts.push("Cable: Unplugged");
+      if (ps.avg_consumption_kwh_per_100km != null) {
+        extraParts.push(`Avg: ${ps.avg_consumption_kwh_per_100km} kWh/100 km`);
+      }
+      if (ps.days_to_service != null || ps.distance_to_service_km != null) {
+        const svc = [];
+        if (ps.days_to_service != null) svc.push(`${ps.days_to_service}d`);
+        if (ps.distance_to_service_km != null) svc.push(`${ps.distance_to_service_km.toLocaleString()} km`);
+        extraParts.push(`Service: ${svc.join(" / ")}`);
+      }
+      if (ps.service_warning) extraParts.push(`⚠ ${ps.service_warning}`);
+      details.textContent = extraParts.join(" · ");
+    }
     if (telemetryWrap) telemetryWrap.style.display = "flex";
 
     const soc = ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : null;
@@ -4551,7 +5270,8 @@ function renderPolestarModal() {
     if (stripEl) {
       if (charging) {
         const powerText = ps.charging_power_kw ? ` · ${ps.charging_power_kw} kW` : "";
-        const etaText = ps.charging_mins ? `Est. full in ${ps.charging_mins}m` : "";
+        const minsLeft = ps.time_to_full_min || ps.charging_mins;
+        const etaText = minsLeft ? `Ready at ${formatEtaTime(minsLeft)}` : "";
         stripEl.style.display = "flex";
         stripEl.className = "ps-status-strip charging";
         stripEl.innerHTML = `
@@ -4573,9 +5293,7 @@ function renderPolestarModal() {
       const key = `${lat.toFixed(5)},${lon.toFixed(5)}`;
       if (mapFrame && lastPolestarEmbedCoords !== key) {
         lastPolestarEmbedCoords = key;
-        const dLon = 0.004;
-        const dLat = 0.0025;
-        mapFrame.src = `https://www.openstreetmap.org/export/embed.html?bbox=${lon - dLon},${lat - dLat},${lon + dLon},${lat + dLat}&layer=mapnik&marker=${lat},${lon}`;
+        setPolestarIframeMap(mapFrame, lat, lon, 15);
       }
     } else if (mapCard) {
       mapCard.style.display = "none";
@@ -4700,6 +5418,46 @@ function resetPolestarScene() {
   syncPolestar3DEnvironment();
 }
 
+function setPolestarIframeMap(frame, lat, lon, zoom = 15) {
+  if (!frame) return;
+  const key = getTomTomKey();
+  if (!key) {
+    frame.removeAttribute("srcdoc");
+    const dLon = 0.004;
+    const dLat = 0.0025;
+    frame.src = `https://www.openstreetmap.org/export/embed.html?bbox=${lon - dLon},${lat - dLat},${lon + dLon},${lat + dLat}&layer=mapnik&marker=${lat},${lon}`;
+    return;
+  }
+  const theme = document.documentElement.getAttribute("data-theme") || "";
+  const isLight = theme === "daylight" || theme === "paper";
+  const mapStyle = isLight ? "2/basic_street-light" : "2/basic_street-dark";
+  const ttStyleUrl = `https://api.tomtom.com/style/1/style/22.2.1-9?key=${encodeURIComponent(key)}&map=${mapStyle}`;
+  frame.removeAttribute("src");
+  frame.srcdoc = `<!DOCTYPE html><html><head>
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+    <style>
+      html,body,#m{margin:0;width:100%;height:100%;overflow:hidden;background:#0b101b}
+      #m.osm .maplibregl-canvas{${isLight ? "" : "filter:invert(100%) hue-rotate(180deg) brightness(94%) contrast(90%) saturate(75%)"}}
+      .pin{width:14px;height:14px;border-radius:50%;background:#38bdf8;border:2.5px solid #fff;box-shadow:0 0 12px rgba(56,189,248,0.9)}
+      .ctrls{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:4px;z-index:3}
+      .ctrls button{width:26px;height:26px;border-radius:7px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.85);color:#e2e8f0;font-size:14px;cursor:pointer}
+    </style></head><body>
+    <div id="m"></div>
+    <div class="ctrls"><button id="zi">+</button><button id="zo">−</button><button id="rc">⌖</button></div>
+    <script>
+      const osmFallback={version:8,sources:{osm:{type:"raster",tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],tileSize:256,attribution:"© OpenStreetMap"}},layers:[{id:"osm",type:"raster",source:"osm"}]};
+      let fb=false;
+      const map=new maplibregl.Map({container:"m",style:${JSON.stringify(ttStyleUrl)},center:[${Number(lon)},${Number(lat)}],zoom:${zoom},minZoom:10,maxZoom:18,dragRotate:false,pitchWithRotate:false});
+      map.on("error",(e)=>{const s=e?.error?.status;if(!fb&&(!map.isStyleLoaded()||s===401||s===403||s===404)){fb=true;document.getElementById("m").classList.add("osm");map.setStyle(osmFallback);}});
+      const el=document.createElement("div");el.className="pin";
+      new maplibregl.Marker({element:el,anchor:"center"}).setLngLat([${Number(lon)},${Number(lat)}]).addTo(map);
+      document.getElementById("zi").onclick=()=>map.zoomTo(map.getZoom()+0.75,{duration:220});
+      document.getElementById("zo").onclick=()=>map.zoomTo(map.getZoom()-0.75,{duration:220});
+      document.getElementById("rc").onclick=()=>map.flyTo({center:[${Number(lon)},${Number(lat)}],zoom:${zoom},duration:400});
+    </script></body></html>`;
+}
+
 function openPolestarMapModal() {
   const ps = liveData.polestar;
   if (!ps || ps.latitude == null || ps.longitude == null) return;
@@ -4711,9 +5469,7 @@ function openPolestarMapModal() {
   if (title) title.textContent = ps.location_address || ps.model || "Polestar 2";
   if (coords) coords.textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
   if (frame) {
-    const dLon = 0.004;
-    const dLat = 0.0025;
-    frame.src = `https://www.openstreetmap.org/export/embed.html?bbox=${lon - dLon},${lat - dLat},${lon + dLon},${lat + dLat}&layer=mapnik&marker=${lat},${lon}`;
+    setPolestarIframeMap(frame, lat, lon, 15);
   }
   openModal("modal-polestar-map");
 }

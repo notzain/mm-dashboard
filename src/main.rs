@@ -290,26 +290,55 @@ struct CommuteSearchResponse {
     results: Vec<services::commute::PlaceResult>,
 }
 
-async fn api_commute_search(Query(q): Query<LocationSearchQuery>) -> Json<CommuteSearchResponse> {
+fn extract_tomtom_key(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-tomtom-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+async fn api_commute_search(
+    headers: axum::http::HeaderMap,
+    Query(q): Query<LocationSearchQuery>,
+) -> Json<CommuteSearchResponse> {
     let query = q.q;
-    let results = tokio::task::spawn_blocking(move || services::commute::search_places(&query))
-        .await
-        .unwrap_or_default();
+    let tt_key = extract_tomtom_key(&headers);
+    let results = tokio::task::spawn_blocking(move || {
+        services::commute::search_places(&query, tt_key.as_deref())
+    })
+    .await
+    .unwrap_or_default();
     Json(CommuteSearchResponse { results })
 }
 
-async fn api_commute_route(Query(q): Query<CommuteRouteQuery>) -> Json<services::commute::CommuteRoute> {
+async fn api_commute_route(
+    headers: axum::http::HeaderMap,
+    Query(q): Query<CommuteRouteQuery>,
+) -> Json<services::commute::CommuteRoute> {
+    let tt_key = extract_tomtom_key(&headers);
     let route = tokio::task::spawn_blocking(move || {
-        services::commute::fetch_route(q.from_lat, q.from_lon, q.to_lat, q.to_lon)
+        services::commute::fetch_route(
+            q.from_lat,
+            q.from_lon,
+            q.to_lat,
+            q.to_lon,
+            tt_key.as_deref(),
+        )
     })
     .await
-    .unwrap_or(services::commute::CommuteRoute {
-        duration_min: 0,
-        distance_km: 0.0,
-        summary: String::new(),
-        ok: false,
-    });
+    .unwrap_or_default();
     Json(route)
+}
+
+async fn api_commute_probe(headers: axum::http::HeaderMap) -> Json<serde_json::Value> {
+    let Some(key) = extract_tomtom_key(&headers) else {
+        return Json(serde_json::json!({ "ok": false }));
+    };
+    let ok = tokio::task::spawn_blocking(move || services::commute::probe_tomtom_key(&key))
+        .await
+        .unwrap_or(false);
+    Json(serde_json::json!({ "ok": ok }))
 }
 
 #[derive(Deserialize)]
@@ -493,9 +522,18 @@ struct ChargerParams {
     radius_km: Option<f64>,
 }
 
-async fn api_polestar_chargers(Query(params): Query<ChargerParams>) -> impl IntoResponse {
+async fn api_polestar_chargers(
+    headers: axum::http::HeaderMap,
+    Query(params): Query<ChargerParams>,
+) -> impl IntoResponse {
+    let tt_key = extract_tomtom_key(&headers);
     let res = tokio::task::spawn_blocking(move || {
-        services::polestar::fetch_nearby_chargers(params.lat, params.lon, params.radius_km)
+        services::polestar::fetch_nearby_chargers(
+            params.lat,
+            params.lon,
+            params.radius_km,
+            tt_key.as_deref(),
+        )
     })
     .await
     .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
@@ -1171,6 +1209,7 @@ async fn main() {
         .route("/api/location/search", get(api_location_search))
         .route("/api/commute/search", get(api_commute_search))
         .route("/api/commute/route", get(api_commute_route))
+        .route("/api/commute/probe", get(api_commute_probe))
         .route("/api/calendar", post(api_calendar_sync))
         .route("/api/flights/status", get(api_flight_status))
         .route("/api/network", get(api_network_status))
