@@ -695,7 +695,16 @@ function getCommuteOrigin() {
   return { name: currentCityName(), lat: 59.3293, lon: 18.0686, source: "city" };
 }
 
-async function loadCommute() {
+let commuteLoadSeq = 0;
+let commuteRetryTimer = null;
+
+async function loadCommute(forceRefresh = false) {
+  const seq = ++commuteLoadSeq;
+  if (commuteRetryTimer) {
+    clearTimeout(commuteRetryTimer);
+    commuteRetryTimer = null;
+  }
+
   const dests = getCommuteDestinations();
   if (!dests.length) {
     liveData.commute = [];
@@ -703,26 +712,69 @@ async function loadCommute() {
     renderCommuteModal();
     return;
   }
+
   const origin = getCommuteOrigin();
   const fromLat = origin.lat;
   const fromLon = origin.lon;
+  const originKey = `${Number(fromLat).toFixed(5)},${Number(fromLon).toFixed(5)}`;
+
+  const existing = Array.isArray(liveData.commute) ? liveData.commute : [];
+  const cachedByCoord = new Map();
+  for (const item of existing) {
+    if (item && item._originKey === originKey && item.route && item.route.ok) {
+      const key = `${Number(item.lat).toFixed(5)},${Number(item.lon).toFixed(5)}`;
+      cachedByCoord.set(key, item.route);
+    }
+  }
+
+  // Sync liveData.commute immediately with current destinations and any valid cached routes
+  liveData.commute = dests.map((d) => {
+    const key = `${Number(d.lat).toFixed(5)},${Number(d.lon).toFixed(5)}`;
+    const cachedRoute = cachedByCoord.get(key);
+    return {
+      ...d,
+      _originKey: originKey,
+      route: cachedRoute || null,
+    };
+  });
+  refreshWidgetsOfType("commute");
+  renderCommuteModal();
 
   const updated = await Promise.all(
     dests.map(async (d) => {
+      const key = `${Number(d.lat).toFixed(5)},${Number(d.lon).toFixed(5)}`;
+      const cachedRoute = cachedByCoord.get(key);
+      if (!forceRefresh && cachedRoute) {
+        return { ...d, _originKey: originKey, route: cachedRoute };
+      }
       try {
         const res = await fetch(
           `/api/commute/route?from_lat=${encodeURIComponent(fromLat)}&from_lon=${encodeURIComponent(fromLon)}&to_lat=${encodeURIComponent(d.lat)}&to_lon=${encodeURIComponent(d.lon)}`
         );
         const route = await res.json();
-        return { ...d, route };
+        if (!route.ok && cachedRoute) {
+          return { ...d, _originKey: originKey, route: cachedRoute };
+        }
+        return { ...d, _originKey: originKey, route };
       } catch (e) {
-        return { ...d, route: { ok: false, duration_min: 0, distance_km: 0, summary: "" } };
+        if (cachedRoute) {
+          return { ...d, _originKey: originKey, route: cachedRoute };
+        }
+        return { ...d, _originKey: originKey, route: { ok: false, duration_min: 0, distance_km: 0, summary: "" } };
       }
     })
   );
+
+  if (seq !== commuteLoadSeq) return;
   liveData.commute = updated;
   refreshWidgetsOfType("commute");
   renderCommuteModal();
+
+  if (updated.some((item) => !item.route || !item.route.ok)) {
+    commuteRetryTimer = setTimeout(() => {
+      loadCommute(false);
+    }, 4000);
+  }
 }
 
 function openCommuteModal() {
@@ -952,9 +1004,15 @@ function resetCommuteOrigin() {
 
 function removeCommuteDestination(idx) {
   const list = getCommuteDestinations();
+  if (idx < 0 || idx >= list.length) return;
   list.splice(idx, 1);
   saveCommuteDestinations(list);
-  loadCommute();
+  if (Array.isArray(liveData.commute) && idx < liveData.commute.length) {
+    liveData.commute.splice(idx, 1);
+  }
+  refreshWidgetsOfType("commute");
+  renderCommuteModal();
+  loadCommute(false);
 }
 
 // --- Network Speed & Latency ---

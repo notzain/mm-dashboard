@@ -97,6 +97,7 @@ pub fn fetch_route(from_lat: f64, from_lon: f64, to_lat: f64, to_lon: f64) -> Co
         "https://router.project-osrm.org/route/v1/driving/{from_lon},{from_lat};{to_lon},{to_lat}?overview=false"
     );
     match ureq::get(&url)
+        .set("User-Agent", "mm-dashboard/0.1")
         .timeout(std::time::Duration::from_secs(6))
         .call()
     {
