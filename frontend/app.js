@@ -511,6 +511,7 @@ function applySpotifyStatus(next, rtt = 0) {
   }
   syncSpotifyLikedState(next);
   refreshWidgetsOfType("spotify");
+  evaluateSpotifyMorph(next);
   syncDiscoScreen();
 }
 
@@ -1082,8 +1083,285 @@ function currentWidgets() {
   return widgetsByMode[orientationMode];
 }
 
+let spotifyMorphMode = localStorage.getItem("mm_spotify_morph_mode") || "auto"; // "minimized" | "maximized" | "auto"
+if (!["minimized", "maximized", "auto"].includes(spotifyMorphMode)) spotifyMorphMode = "auto";
+let spotifyMorphActive = false;
+let spotifyMorphGraceTimer = null;
+let spotifyMorphGraceSec = 0;
+const SPOTIFY_MORPH_GRACE_TOTAL = 10;
+
+function cycleSpotifyMorphMode() {
+  const order = ["minimized", "maximized", "auto"];
+  const next = order[(order.indexOf(spotifyMorphMode) + 1) % order.length];
+  spotifyMorphMode = next;
+  localStorage.setItem("mm_spotify_morph_mode", next);
+  evaluateSpotifyMorph(liveData.spotify);
+  refreshWidgetsOfType("spotify");
+}
+
+function renderSpotifyMorphModeBtn() {
+  const meta = {
+    minimized: {
+      title: "Layout: Minimized (normal grid) — click to switch",
+      icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="8" x2="14" y2="8"/></svg>`,
+    },
+    maximized: {
+      title: "Layout: Maximized (expanded stage) — click to switch",
+      icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="7" y1="2.5" x2="7" y2="13.5"/></svg>`,
+    },
+    auto: {
+      title: "Layout: Auto (expands while playing) — click to switch",
+      icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5l1.45 3.85L13.3 6.8l-3.85 1.45L8 12.1 6.55 8.25 2.7 6.8l3.85-1.45L8 1.5zm4.5 8.5l.75 1.95 1.95.75-1.95.75-.75 1.95-.75-1.95-1.95-.75 1.95-.75.75-1.95z"/></svg>`,
+    },
+  }[spotifyMorphMode];
+  return `<button type="button" class="chip sp-morph-mode-btn mode-${spotifyMorphMode}" title="${meta.title}" aria-label="${meta.title}" onclick="event.stopPropagation(); cycleSpotifyMorphMode()">${meta.icon}</button>`;
+}
+
+function clearSpotifyMorphGrace() {
+  if (spotifyMorphGraceTimer) {
+    clearInterval(spotifyMorphGraceTimer);
+    spotifyMorphGraceTimer = null;
+  }
+  spotifyMorphGraceSec = 0;
+}
+
+function updateHeroMorphPill() {
+  const bar = document.getElementById("spotify-morph-stage-bar");
+  if (!bar) return;
+  if (!spotifyMorphActive || editMode) {
+    bar.style.display = "none";
+    bar.classList.remove("active", "maximized", "reverting");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.style.display = "block";
+  if (spotifyMorphMode === "maximized") {
+    bar.classList.remove("reverting", "active");
+    bar.classList.add("maximized");
+    bar.innerHTML = "";
+    return;
+  }
+  if (spotifyMorphGraceTimer) {
+    const pct = Math.max(0, Math.min(1, spotifyMorphGraceSec / SPOTIFY_MORPH_GRACE_TOTAL));
+    const rightClip = ((1 - pct) * 100).toFixed(1);
+    bar.classList.remove("active", "maximized");
+    bar.classList.add("reverting");
+    bar.innerHTML = `<span class="stage-bar-progress" style="clip-path:inset(0 ${rightClip}% 0 0)"></span>`;
+  } else {
+    bar.classList.remove("reverting", "maximized");
+    bar.classList.add("active");
+    bar.innerHTML = "";
+  }
+}
+
+const MORPH_WIDGET_PRIORITY = {
+  polestar: 1,
+  bambu: 2,
+  weather: 3,
+  clock: 4,
+  calendar: 5,
+  commute: 6,
+  pihole: 7,
+  network: 8,
+  printables: 9,
+  wifi: 10,
+};
+
+function buildSpotifyMorphedLayout(base) {
+  const sp = base.find((w) => w.type === "spotify");
+  if (!sp) return base;
+  const others = base
+    .filter((w) => w.id !== sp.id)
+    .sort((a, b) => {
+      const pa = MORPH_WIDGET_PRIORITY[a.type] ?? 99;
+      const pb = MORPH_WIDGET_PRIORITY[b.type] ?? 99;
+      if (pa !== pb) return pa - pb;
+      return (b.cs * b.rs) - (a.cs * a.rs);
+    });
+
+  if (orientationMode === "portrait") {
+    const morphed = [{ ...sp, c: 1, r: 1, cs: 4, rs: 3 }];
+    const slots = [
+      { c: 1, r: 4, cs: 2, rs: 1 },
+      { c: 3, r: 4, cs: 2, rs: 1 },
+      { c: 1, r: 5, cs: 2, rs: 2 },
+      { c: 3, r: 5, cs: 2, rs: 2 },
+    ];
+    others.slice(0, slots.length).forEach((w, idx) => {
+      morphed.push({ ...w, ...slots[idx] });
+    });
+    return morphed;
+  }
+
+  const morphed = [{ ...sp, c: 1, r: 1, cs: 4, rs: 4 }];
+  const slots = [
+    { c: 5, r: 1, cs: 2, rs: 2 },
+    { c: 5, r: 3, cs: 2, rs: 2 },
+  ];
+  others.slice(0, slots.length).forEach((w, idx) => {
+    morphed.push({ ...w, ...slots[idx] });
+  });
+  return morphed;
+}
+
+function displayedWidgets() {
+  const base = currentWidgets();
+  if (!editMode && spotifyMorphActive) {
+    return buildSpotifyMorphedLayout(base);
+  }
+  return base;
+}
+
+function shrinkSpotifyMorphNow() {
+  clearSpotifyMorphGrace();
+  if (!spotifyMorphActive) return;
+  spotifyMorphActive = false;
+  updateHeroMorphPill();
+  morphGridWithFlip();
+}
+
+function evaluateSpotifyMorph(sp) {
+  if (editMode) return;
+  const hasSpotifyCard = currentWidgets().some((w) => w.type === "spotify");
+  if (!hasSpotifyCard) {
+    clearSpotifyMorphGrace();
+    if (spotifyMorphActive) {
+      spotifyMorphActive = false;
+      updateHeroMorphPill();
+      renderGrid();
+    }
+    return;
+  }
+
+  if (spotifyMorphMode === "minimized") {
+    clearSpotifyMorphGrace();
+    if (spotifyMorphActive) {
+      spotifyMorphActive = false;
+      updateHeroMorphPill();
+      morphGridWithFlip();
+    } else {
+      updateHeroMorphPill();
+    }
+    return;
+  }
+
+  if (spotifyMorphMode === "maximized") {
+    clearSpotifyMorphGrace();
+    if (!spotifyMorphActive) {
+      spotifyMorphActive = true;
+      updateHeroMorphPill();
+      morphGridWithFlip();
+    } else {
+      updateHeroMorphPill();
+    }
+    return;
+  }
+
+  const isPlaying = Boolean(sp && sp.connected && sp.playing);
+  if (isPlaying) {
+    clearSpotifyMorphGrace();
+    if (!spotifyMorphActive) {
+      spotifyMorphActive = true;
+      updateHeroMorphPill();
+      morphGridWithFlip();
+    } else {
+      updateHeroMorphPill();
+    }
+    return;
+  }
+
+  if (spotifyMorphActive && !spotifyMorphGraceTimer) {
+    spotifyMorphGraceSec = SPOTIFY_MORPH_GRACE_TOTAL;
+    updateHeroMorphPill();
+    spotifyMorphGraceTimer = setInterval(() => {
+      spotifyMorphGraceSec -= 1;
+      if (spotifyMorphGraceSec <= 0) {
+        shrinkSpotifyMorphNow();
+      } else {
+        updateHeroMorphPill();
+      }
+    }, 1000);
+  }
+}
+
+function morphGridWithFlip() {
+  const grid = document.getElementById("widget-grid");
+  if (!grid) return;
+  const gridRect = grid.getBoundingClientRect();
+  const firstRects = new Map();
+  const prevTiles = Array.from(grid.querySelectorAll(".widget-tile"));
+
+  prevTiles.forEach((el) => {
+    const id = el.dataset.widgetId;
+    if (id) firstRects.set(id, el.getBoundingClientRect());
+  });
+
+  const nextIds = new Set(displayedWidgets().map((w) => String(w.id)));
+  const exitingClones = [];
+  prevTiles.forEach((el) => {
+    const id = el.dataset.widgetId;
+    if (!nextIds.has(id)) {
+      const r = firstRects.get(id);
+      if (!r) return;
+      const clone = el.cloneNode(true);
+      clone.classList.add("widget-exiting-clone");
+      clone.style.top = `${r.top - gridRect.top}px`;
+      clone.style.left = `${r.left - gridRect.left}px`;
+      clone.style.width = `${r.width}px`;
+      clone.style.height = `${r.height}px`;
+      exitingClones.push(clone);
+    }
+  });
+
+  renderGrid();
+
+  exitingClones.forEach((clone) => grid.appendChild(clone));
+
+  const dur = 480;
+  grid.querySelectorAll(".widget-tile").forEach((el) => {
+    const id = el.dataset.widgetId;
+    const first = firstRects.get(id);
+    if (first) {
+      const last = el.getBoundingClientRect();
+      const dx = first.left - last.left;
+      const dy = first.top - last.top;
+      const sx = last.width > 0 ? first.width / last.width : 1;
+      const sy = last.height > 0 ? first.height / last.height : 1;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1 || Math.abs(sx - 1) > 0.02 || Math.abs(sy - 1) > 0.02) {
+        el.style.transformOrigin = "top left";
+        el.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+        el.style.transition = "none";
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            el.style.transition = `transform ${dur}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+            el.style.transform = "";
+            setTimeout(() => {
+              el.style.transformOrigin = "";
+              el.style.transition = "";
+            }, dur + 30);
+          });
+        });
+      }
+    } else {
+      el.classList.add("widget-morph-enter");
+    }
+  });
+
+  requestAnimationFrame(() => {
+    exitingClones.forEach((clone) => clone.classList.add("fade-out"));
+  });
+  setTimeout(() => {
+    exitingClones.forEach((clone) => clone.remove());
+  }, dur + 40);
+}
+
 function toggleEditMode(on) {
   editMode = on;
+  if (editMode) {
+    clearSpotifyMorphGrace();
+    spotifyMorphActive = false;
+    updateHeroMorphPill();
+  }
   selection = null;
   document.getElementById("edit-toolbar").classList.toggle("open", editMode);
   const cornerActions = document.getElementById("corner-actions");
@@ -1092,6 +1370,9 @@ function toggleEditMode(on) {
     document.getElementById("picker-bar").classList.remove("open");
   }
   renderGrid();
+  if (!editMode && liveData.spotify) {
+    evaluateSpotifyMorph(liveData.spotify);
+  }
 }
 
 function clearWidgets() {
@@ -1222,7 +1503,7 @@ function renderGrid() {
     }
   }
 
-  for (const w of currentWidgets()) {
+  for (const w of displayedWidgets()) {
     const tile = document.createElement("div");
     tile.className = "widget-tile";
     tile.dataset.widgetId = w.id;
@@ -1290,9 +1571,115 @@ function renderGrid() {
 function refreshWidgetsOfType(type) {
   document.querySelectorAll(`.widget-tile[data-widget-type="${type}"]`).forEach((tile) => {
     const id = Number(tile.dataset.widgetId);
-    const w = currentWidgets().find((item) => item.id === id);
+    const w = displayedWidgets().find((item) => item.id === id);
     if (w) populateWidgetContent(tile, w);
   });
+}
+
+let widgetLyricsState = {
+  key: "",
+  loading: false,
+  synced: [],
+  plain: "",
+  activeIdx: -1,
+};
+
+async function ensureWidgetLyrics(sp) {
+  if (!sp || !sp.track || sp.track === "Nothing playing") return;
+  const key = `${sp.track}|${sp.artist}|${sp.album}`;
+  if (widgetLyricsState.key === key) return;
+  widgetLyricsState = { key, loading: true, synced: [], plain: "", activeIdx: -1 };
+  try {
+    const qs = new URLSearchParams({
+      track: sp.track || "",
+      artist: sp.artist || "",
+      album: sp.album || "",
+      duration_ms: String(sp.duration_ms || 0),
+    });
+    const res = await fetch(`/api/spotify/lyrics?${qs.toString()}`);
+    const data = await res.json();
+    if (widgetLyricsState.key !== key) return;
+    widgetLyricsState.loading = false;
+    if (data.ok && data.synced_lyrics) {
+      widgetLyricsState.synced = parseLrc(data.synced_lyrics);
+    } else if (data.ok && data.plain_lyrics) {
+      widgetLyricsState.plain = data.plain_lyrics;
+    }
+    refreshWidgetsOfType("spotify");
+  } catch (e) {
+    if (widgetLyricsState.key === key) {
+      widgetLyricsState.loading = false;
+      refreshWidgetsOfType("spotify");
+    }
+  }
+}
+
+function getWidgetLyricActiveIdx(posMs) {
+  const lines = widgetLyricsState.synced;
+  if (!lines.length) return -1;
+  const sp = liveData.spotify;
+  const offset = sp ? (getLyricsOffsetMap()[getLyricsOffsetKey(sp)] || 0) : 0;
+  const targetMs = posMs + offset;
+  let idx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (targetMs >= lines[i].ms) idx = i;
+    else break;
+  }
+  return idx;
+}
+
+function renderWidgetLyricsHtml(sp) {
+  if (!spotifyMorphActive || !sp || !sp.track || sp.track === "Nothing playing") return "";
+  ensureWidgetLyrics(sp);
+  if (widgetLyricsState.loading) {
+    return `<div class="spotify-morph-lyrics"><div class="muted" style="font-size:12px">Loading lyrics…</div></div>`;
+  }
+  if (widgetLyricsState.synced.length) {
+    const activeIdx = getWidgetLyricActiveIdx(getSpotifyProgressMs());
+    widgetLyricsState.activeIdx = activeIdx;
+    return `
+      <div class="spotify-morph-lyrics">
+        <div class="spotify-morph-lyrics-head">Synced Lyrics</div>
+        <div class="spotify-morph-lyrics-lines" id="spotify-morph-lyrics-lines">
+          ${widgetLyricsState.synced
+            .map((l, idx) => {
+              const cls = idx === activeIdx ? "active" : idx < activeIdx ? "past" : "upcoming";
+              return `<button type="button" class="spotify-morph-lyric-line ${cls}" data-idx="${idx}" onclick="event.stopPropagation(); seekDiscoTo(${l.ms})">${escapeHtml(l.text)}</button>`;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+  if (widgetLyricsState.plain) {
+    return `
+      <div class="spotify-morph-lyrics">
+        <div class="spotify-morph-lyrics-head">Lyrics</div>
+        <div class="spotify-morph-lyrics-plain">${escapeHtml(widgetLyricsState.plain)}</div>
+      </div>
+    `;
+  }
+  return `<div class="spotify-morph-lyrics"><div class="muted" style="font-size:12px">No lyrics available for this track</div></div>`;
+}
+
+function updateWidgetKaraokeLines(posMs) {
+  if (!spotifyMorphActive || !widgetLyricsState.synced.length) return;
+  const nextIdx = getWidgetLyricActiveIdx(posMs);
+  if (nextIdx === widgetLyricsState.activeIdx) return;
+  widgetLyricsState.activeIdx = nextIdx;
+
+  const container = document.getElementById("spotify-morph-lyrics-lines");
+  if (!container) return;
+  const lines = container.querySelectorAll(".spotify-morph-lyric-line");
+  lines.forEach((el, idx) => {
+    el.classList.toggle("active", idx === nextIdx);
+    el.classList.toggle("past", idx < nextIdx);
+    el.classList.toggle("upcoming", idx > nextIdx);
+  });
+  const activeEl = lines[nextIdx];
+  if (activeEl) {
+    activeEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
 }
 
 function populateWidgetContent(tile, w) {
@@ -1476,6 +1863,71 @@ function populateWidgetContent(tile, w) {
         `
         : "";
 
+      if (spotifyMorphActive) {
+        const artHtml = hasTrack && sp.album_art
+          ? `<img class="spotify-morph-art" src="${sp.album_art}" alt="" />`
+          : `<div class="spotify-morph-art spotify-art-placeholder" aria-hidden="true">♫</div>`;
+        const nextFooter = hasTrack && sp.next_track
+          ? `Up Next: ${escapeHtml(sp.next_track)}${sp.next_artist ? " — " + escapeHtml(sp.next_artist) : ""}`
+          : hasTrack ? "Queue synced" : "Start Spotify on any device";
+        tile.innerHTML = `
+          <div class="spotify-ambient-glow" aria-hidden="true"></div>
+          <div class="spotify-morph-split">
+            <div class="spotify-morph-left">
+              <div class="spotify-morph-top">
+                <span class="sp-device-pill">● ${escapeHtml(sp.device_name || "Spotify Connect")}</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  ${renderSpotifyMorphModeBtn()}
+                  <button class="chip sp-expand-btn" title="Full Spotify View" aria-label="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>
+                </div>
+              </div>
+              <div class="spotify-morph-hero">
+                ${artHtml}
+                <div class="spotify-morph-track">${escapeHtml(sp.track || "Nothing playing")}</div>
+                <div class="muted spotify-morph-artist">${hasTrack ? `${escapeHtml(sp.artist || "")}${sp.album ? " · " + escapeHtml(sp.album) : ""}` : "Ready on Spotify Connect"}</div>
+              </div>
+              ${hasTrack ? `
+              <div class="spotify-morph-bottom">
+                <div class="spotify-scrub-row">
+                  <span class="spotify-pos-time">${fmtMs(sp.progress_ms)}</span>
+                  <input
+                    type="range"
+                    class="spotify-scrubber"
+                    min="0"
+                    max="${Math.max(1, sp.duration_ms || 0)}"
+                    value="${Math.min(sp.progress_ms || 0, Math.max(1, sp.duration_ms || 0))}"
+                    style="--pct:${pct.toFixed(1)}%"
+                    onclick="event.stopPropagation()"
+                    onmousedown="event.stopPropagation()"
+                    oninput="event.stopPropagation(); onSpotifyScrubInput(this)"
+                    onchange="event.stopPropagation(); onSpotifyScrubCommit(this)"
+                  />
+                  <span class="spotify-dur-time">${fmtMs(sp.duration_ms)}</span>
+                </div>
+                <div class="spotify-morph-transport">
+                  <button class="chip sp-sec-btn ${sp.shuffle_state ? "is-on" : ""}" title="Shuffle" onclick="event.stopPropagation(); toggleDiscoShuffle()">⇄</button>
+                  <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('prev')">⏮</button>
+                  <button class="ctrl-btn primary" onclick="event.stopPropagation(); spotifyControl('${sp.playing ? "pause" : "play"}')">${sp.playing ? "⏸" : "▶"}</button>
+                  <button class="ctrl-btn" onclick="event.stopPropagation(); spotifyControl('next')">⏭</button>
+                  <button class="chip sp-sec-btn ${discoTrackLiked ? "is-liked" : ""}" title="Save to Liked Songs" onclick="event.stopPropagation(); toggleDiscoLike()">${discoTrackLiked ? "♥" : "♡"}</button>
+                </div>
+              </div>
+              ` : `<div></div>`}
+            </div>
+            <div class="spotify-morph-right">
+              ${hasTrack ? renderWidgetLyricsHtml(sp) : `<div class="spotify-morph-lyrics"><div class="spotify-morph-lyrics-head">Synced Lyrics</div><div class="muted" style="font-size:13px;margin:auto 0">Play a song on any Spotify device to see live lyrics here.</div></div>`}
+              <div class="spotify-morph-footer muted">${nextFooter}</div>
+            </div>
+          </div>
+          <div id="spotify-morph-stage-bar" class="spotify-morph-stage-bar" style="display:none"></div>
+        `;
+        applySpotifyTileColors(tile, sp.album_art || "");
+        updateHeroMorphPill();
+        const activeLyric = tile.querySelector(".spotify-morph-lyric-line.active");
+        if (activeLyric) activeLyric.scrollIntoView({ block: "center" });
+        return;
+      }
+
       tile.innerHTML = `
         <div class="spotify-ambient-glow" aria-hidden="true"></div>
         <div class="spotify-head-mini">
@@ -1484,6 +1936,7 @@ function populateWidgetContent(tile, w) {
             ${deviceBadge}
           </div>
           <div class="spotify-head-right">
+            ${renderSpotifyMorphModeBtn()}
             <button class="chip sp-expand-btn" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>
             ${removeBtn}
           </div>
@@ -1543,6 +1996,7 @@ function populateWidgetContent(tile, w) {
               `
               : ""
           }
+          ${renderWidgetLyricsHtml(sp)}
           ${quickPlayHtml}
         </div>
       `;
@@ -2861,6 +3315,7 @@ function syncSpotifyScrubberUi(posMs, durMs) {
     el.textContent = fmtMs(durMs);
   });
   updateActiveKaraokeLine(posMs);
+  updateWidgetKaraokeLines(posMs);
 }
 
 function onSpotifyScrubInput(input) {
