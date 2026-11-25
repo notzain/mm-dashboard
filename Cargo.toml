@@ -22,3 +22,4 @@ getrandom = "0.2"
 tonic = { version = "0.12", default-features = false, features = ["transport", "tls-roots"] }
 bytes = "1"
 http = "1"
+flate2 = "1"

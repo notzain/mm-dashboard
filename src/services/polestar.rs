@@ -1145,3 +1145,371 @@ pub async fn enrich_with_location(status: &mut PolestarStatus) {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvCharger {
+    pub name: String,
+    pub operator: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub distance_km: f64,
+    pub power_kw: Option<String>,
+    pub capacity: Option<u32>,
+    pub available: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct NdwConnector {
+    max_electric_power: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct NdwEvse {
+    status: Option<String>,
+    #[serde(default)]
+    connectors: Vec<NdwConnector>,
+}
+
+#[derive(Deserialize)]
+struct NdwCoords {
+    latitude: Option<String>,
+    longitude: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NdwOperator {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NdwLocation {
+    name: Option<String>,
+    address: Option<String>,
+    city: Option<String>,
+    operator: Option<NdwOperator>,
+    coordinates: Option<NdwCoords>,
+    #[serde(default)]
+    evses: Vec<NdwEvse>,
+}
+
+fn ndw_cache() -> &'static Mutex<Option<(std::time::Instant, Vec<EvCharger>)>> {
+    static NDW_CACHE: OnceLock<Mutex<Option<(std::time::Instant, Vec<EvCharger>)>>> =
+        OnceLock::new();
+    NDW_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
+    if let Ok(guard) = ndw_cache().lock() {
+        if let Some((ts, list)) = guard.as_ref() {
+            if ts.elapsed() < Duration::from_secs(ttl_secs) {
+                return Ok(list.clone());
+            }
+        }
+    }
+
+    let resp = ureq::get("https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz")
+        .timeout(Duration::from_secs(30))
+        .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
+        .call()
+        .map_err(|e| format!("NDW download error: {e}"))?;
+
+    let decoder = flate2::read::GzDecoder::new(std::io::BufReader::with_capacity(
+        256 * 1024,
+        resp.into_reader(),
+    ));
+    let reader = std::io::BufReader::with_capacity(256 * 1024, decoder);
+    let locs: Vec<NdwLocation> =
+        serde_json::from_reader(reader).map_err(|e| format!("NDW JSON error: {e}"))?;
+
+    let mut stations = Vec::with_capacity(locs.len());
+    for loc in locs {
+        let Some(coords) = loc.coordinates else {
+            continue;
+        };
+        let Some(lat) = coords.latitude.and_then(|s| s.parse::<f64>().ok()) else {
+            continue;
+        };
+        let Some(lon) = coords.longitude.and_then(|s| s.parse::<f64>().ok()) else {
+            continue;
+        };
+        if loc.evses.is_empty() {
+            continue;
+        }
+
+        let total = loc.evses.len() as u32;
+        let mut avail = 0u32;
+        let mut max_w = 0.0_f64;
+        for evse in &loc.evses {
+            if evse.status.as_deref() == Some("AVAILABLE") {
+                avail += 1;
+            }
+            for conn in &evse.connectors {
+                if let Some(w) = conn.max_electric_power {
+                    if w > max_w {
+                        max_w = w;
+                    }
+                }
+            }
+        }
+
+        let operator = loc
+            .operator
+            .and_then(|o| o.name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Public Charger".to_string());
+        let addr = loc.address.unwrap_or_default().trim().to_string();
+        let city = loc.city.unwrap_or_default().trim().to_string();
+        let raw_name = loc.name.unwrap_or_default().trim().to_string();
+        let name = if !raw_name.is_empty() {
+            raw_name
+        } else if !addr.is_empty() && !city.is_empty() {
+            format!("{addr}, {city}")
+        } else if !addr.is_empty() {
+            addr
+        } else {
+            operator.clone()
+        };
+
+        let power_kw = if max_w >= 1000.0 {
+            Some(format!("{} kW", (max_w / 1000.0).round() as u32))
+        } else {
+            None
+        };
+
+        stations.push(EvCharger {
+            name,
+            operator,
+            lat,
+            lon,
+            distance_km: 0.0,
+            power_kw,
+            capacity: Some(total),
+            available: Some(avail),
+        });
+    }
+
+    if let Ok(mut guard) = ndw_cache().lock() {
+        *guard = Some((std::time::Instant::now(), stations.clone()));
+    }
+    Ok(stations)
+}
+
+pub fn warm_ndw_cache() {
+    let _ = load_ndw_stations_with_ttl(1200);
+}
+
+fn fetch_chargers_ndw(lat: f64, lon: f64, radius_km: f64) -> Result<Vec<EvCharger>, String> {
+    let all = load_ndw_stations_with_ttl(120)?;
+    let dlat = (radius_km / 111.0).max(0.05);
+    let dlon = (radius_km / (111.0 * lat.to_radians().cos().abs().max(0.2))).max(0.08);
+    let mut nearby: Vec<EvCharger> = all
+        .into_iter()
+        .filter(|s| (s.lat - lat).abs() <= dlat && (s.lon - lon).abs() <= dlon)
+        .filter_map(|mut s| {
+            let d = haversine_km(lat, lon, s.lat, s.lon);
+            if d <= radius_km {
+                s.distance_km = d;
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    nearby.sort_by(|a, b| {
+        a.distance_km
+            .partial_cmp(&b.distance_km)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    nearby.truncate(80);
+    Ok(nearby)
+}
+
+fn chargers_cache() -> &'static Mutex<HashMap<String, (std::time::Instant, Vec<EvCharger>)>> {
+    static CHARGERS_CACHE: OnceLock<Mutex<HashMap<String, (std::time::Instant, Vec<EvCharger>)>>> =
+        OnceLock::new();
+    CHARGERS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6371.0_f64;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().asin()
+}
+
+pub fn fetch_nearby_chargers(lat: f64, lon: f64, radius_km: Option<f64>) -> Result<Vec<EvCharger>, String> {
+    let radius = radius_km.unwrap_or(6.0).clamp(1.0, 20.0);
+    let key = format!("{lat:.3},{lon:.3},{radius:.1}");
+    if let Ok(guard) = chargers_cache().lock() {
+        if let Some((ts, list)) = guard.get(&key) {
+            if ts.elapsed() < Duration::from_secs(90) {
+                return Ok(list.clone());
+            }
+        }
+    }
+
+    let in_nl = (50.5..=53.8).contains(&lat) && (3.2..=7.3).contains(&lon);
+    let mut list = if in_nl {
+        fetch_chargers_ndw(lat, lon, radius).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if list.is_empty() {
+        list = fetch_chargers_overpass(lat, lon).unwrap_or_default();
+        list.truncate(40);
+    }
+    if list.is_empty() {
+        list = fetch_chargers_nominatim(lat, lon)?;
+    }
+
+    list.sort_by(|a, b| {
+        a.distance_km
+            .partial_cmp(&b.distance_km)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if let Ok(mut guard) = chargers_cache().lock() {
+        guard.insert(key, (std::time::Instant::now(), list.clone()));
+    }
+    Ok(list)
+}
+
+fn fetch_chargers_overpass(lat: f64, lon: f64) -> Result<Vec<EvCharger>, String> {
+    let query = format!(
+        "[out:json][timeout:6];(node[\"amenity\"=\"charging_station\"](around:6000,{lat},{lon});way[\"amenity\"=\"charging_station\"](around:6000,{lat},{lon}););out center 20;"
+    );
+    let resp = ureq::post("https://overpass-api.de/api/interpreter")
+        .timeout(Duration::from_secs(7))
+        .set("Accept", "application/json")
+        .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
+        .send_form(&[("data", query.as_str())])
+        .map_err(|e| format!("Overpass error: {e}"))?;
+
+    let val: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| format!("Overpass JSON error: {e}"))?;
+
+    let mut list = Vec::new();
+    if let Some(elements) = val["elements"].as_array() {
+        for el in elements {
+            let c_lat = el["lat"].as_f64().or_else(|| el["center"]["lat"].as_f64());
+            let c_lon = el["lon"].as_f64().or_else(|| el["center"]["lon"].as_f64());
+            let (Some(clat), Some(clon)) = (c_lat, c_lon) else {
+                continue;
+            };
+            let tags = &el["tags"];
+            let operator = tags["operator"]
+                .as_str()
+                .or_else(|| tags["brand"].as_str())
+                .or_else(|| tags["network"].as_str())
+                .unwrap_or("EV Charger")
+                .to_string();
+            let name = tags["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| operator.clone());
+            let capacity = tags["capacity"]
+                .as_str()
+                .and_then(|s| s.parse::<u32>().ok());
+            let power_kw = tags["socket:type2_combo:output"]
+                .as_str()
+                .or_else(|| tags["socket:chademo:output"].as_str())
+                .or_else(|| tags["socket:type2:output"].as_str())
+                .or_else(|| tags["maxpower"].as_str())
+                .map(|s| s.to_string());
+
+            list.push(EvCharger {
+                name,
+                operator,
+                lat: clat,
+                lon: clon,
+                distance_km: haversine_km(lat, lon, clat, clon),
+                power_kw,
+                capacity,
+                available: None,
+            });
+        }
+    }
+    Ok(list)
+}
+
+fn fetch_chargers_nominatim(lat: f64, lon: f64) -> Result<Vec<EvCharger>, String> {
+    let dlat = 0.055;
+    let dlon = 0.085;
+    let url = format!(
+        "https://nominatim.openstreetmap.org/search?q=charging+station&format=jsonv2&extratags=1&limit=12&bounded=1&viewbox={:.4},{:.4},{:.4},{:.4}",
+        lon - dlon,
+        lat + dlat,
+        lon + dlon,
+        lat - dlat
+    );
+    let resp = ureq::get(&url)
+        .timeout(Duration::from_secs(8))
+        .set("Accept", "application/json")
+        .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
+        .call()
+        .map_err(|e| format!("Nominatim error: {e}"))?;
+
+    let arr: Vec<serde_json::Value> = resp
+        .into_json()
+        .map_err(|e| format!("Nominatim JSON error: {e}"))?;
+
+    let mut list = Vec::new();
+    for item in arr {
+        let Some(clat) = item["lat"].as_str().and_then(|s| s.parse::<f64>().ok()) else {
+            continue;
+        };
+        let Some(clon) = item["lon"].as_str().and_then(|s| s.parse::<f64>().ok()) else {
+            continue;
+        };
+        let tags = &item["extratags"];
+        let operator = tags["operator"]
+            .as_str()
+            .or_else(|| tags["brand"].as_str())
+            .or_else(|| tags["network"].as_str())
+            .unwrap_or("EV Charger")
+            .to_string();
+        let display_short = item["display_name"]
+            .as_str()
+            .and_then(|s| s.split(',').next())
+            .unwrap_or("EV Charger")
+            .trim()
+            .to_string();
+        let name = item["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                if operator != "EV Charger" {
+                    format!("{operator} · {display_short}")
+                } else {
+                    display_short
+                }
+            });
+        let capacity = tags["capacity"]
+            .as_str()
+            .and_then(|s| s.parse::<u32>().ok());
+        let power_kw = tags["socket:type2_combo:output"]
+            .as_str()
+            .or_else(|| tags["socket:chademo:output"].as_str())
+            .or_else(|| tags["socket:type2:output"].as_str())
+            .or_else(|| tags["maxpower"].as_str())
+            .map(|s| s.to_string());
+
+        list.push(EvCharger {
+            name,
+            operator,
+            lat: clat,
+            lon: clon,
+            distance_km: haversine_km(lat, lon, clat, clon),
+            power_kw,
+            capacity,
+            available: None,
+        });
+    }
+    Ok(list)
+}

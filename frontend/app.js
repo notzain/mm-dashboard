@@ -554,6 +554,7 @@ function applyPolestarStatus(next) {
     lastPolestarSig = sig;
     lastPolestarCoords = next.latitude != null && next.longitude != null ? `${next.latitude},${next.longitude}` : "";
     refreshWidgetsOfType("polestar");
+    evaluatePolestarMorph(next);
     if (lastPolestarCoords !== prevCoords && !getCustomCommuteOrigin()) {
       loadCommute();
     }
@@ -1099,7 +1100,7 @@ function cycleSpotifyMorphMode() {
   refreshWidgetsOfType("spotify");
 }
 
-function renderSpotifyMorphModeBtn() {
+function renderMorphModeBtn(mode, handlerName) {
   const meta = {
     minimized: {
       title: "Layout: Minimized (normal grid) — click to switch",
@@ -1110,11 +1111,70 @@ function renderSpotifyMorphModeBtn() {
       icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="7" y1="2.5" x2="7" y2="13.5"/></svg>`,
     },
     auto: {
-      title: "Layout: Auto (expands while playing) — click to switch",
+      title: "Layout: Auto (expands on trigger) — click to switch",
       icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5l1.45 3.85L13.3 6.8l-3.85 1.45L8 12.1 6.55 8.25 2.7 6.8l3.85-1.45L8 1.5zm4.5 8.5l.75 1.95 1.95.75-1.95.75-.75 1.95-.75-1.95-1.95-.75 1.95-.75.75-1.95z"/></svg>`,
     },
-  }[spotifyMorphMode];
-  return `<button type="button" class="chip sp-morph-mode-btn mode-${spotifyMorphMode}" title="${meta.title}" aria-label="${meta.title}" onclick="event.stopPropagation(); cycleSpotifyMorphMode()">${meta.icon}</button>`;
+  }[mode] || { title: "Switch layout mode", icon: "✦" };
+  return `<button type="button" class="chip sp-morph-mode-btn mode-${mode}" title="${meta.title}" aria-label="${meta.title}" onclick="event.stopPropagation(); ${handlerName}()">${meta.icon}</button>`;
+}
+
+function renderSpotifyMorphModeBtn() {
+  return renderMorphModeBtn(spotifyMorphMode, "cycleSpotifyMorphMode");
+}
+
+let polestarMorphMode = localStorage.getItem("mm_polestar_morph_mode") || "auto";
+if (!["minimized", "maximized", "auto"].includes(polestarMorphMode)) polestarMorphMode = "auto";
+let polestarMorphActive = false;
+let polestarLowThreshold = Number(localStorage.getItem("mm_polestar_threshold") || 20);
+if (Number.isNaN(polestarLowThreshold) || polestarLowThreshold < 5 || polestarLowThreshold > 50) {
+  polestarLowThreshold = 20;
+}
+
+function cyclePolestarMorphMode() {
+  const order = ["minimized", "maximized", "auto"];
+  const next = order[(order.indexOf(polestarMorphMode) + 1) % order.length];
+  polestarMorphMode = next;
+  localStorage.setItem("mm_polestar_morph_mode", next);
+  evaluatePolestarMorph(liveData.polestar);
+  refreshWidgetsOfType("polestar");
+}
+
+function setPolestarThreshold(val) {
+  const n = Math.max(5, Math.min(50, Number(val) || 20));
+  polestarLowThreshold = n;
+  localStorage.setItem("mm_polestar_threshold", String(n));
+  const slider = document.getElementById("ps-modal-threshold");
+  const label = document.getElementById("ps-modal-threshold-val");
+  if (slider && Number(slider.value) !== n) slider.value = String(n);
+  if (label) label.textContent = `${n}%`;
+  evaluatePolestarMorph(liveData.polestar);
+  refreshWidgetsOfType("polestar");
+}
+
+function evaluatePolestarMorph(ps) {
+  if (editMode) return;
+  const hasCard = currentWidgets().some((w) => w.type === "polestar");
+  if (!hasCard) {
+    if (polestarMorphActive) {
+      polestarMorphActive = false;
+      morphGridWithFlip();
+    }
+    return;
+  }
+
+  let nextActive = false;
+  if (polestarMorphMode === "maximized") {
+    nextActive = true;
+  } else if (polestarMorphMode === "auto") {
+    const connected = ps && ps.connected;
+    const pct = connected && ps.battery_pct != null ? Number(ps.battery_pct) : null;
+    nextActive = Boolean(connected && pct != null && pct <= polestarLowThreshold && ps.charging_status !== "Charging");
+  }
+
+  if (nextActive !== polestarMorphActive) {
+    polestarMorphActive = nextActive;
+    morphGridWithFlip();
+  }
 }
 
 function clearSpotifyMorphGrace() {
@@ -1154,60 +1214,100 @@ function updateHeroMorphPill() {
   }
 }
 
-const MORPH_WIDGET_PRIORITY = {
-  polestar: 1,
-  bambu: 2,
-  weather: 3,
-  clock: 4,
-  calendar: 5,
-  commute: 6,
-  pihole: 7,
-  network: 8,
-  printables: 9,
-  wifi: 10,
-};
+function rectsOverlap(a, b) {
+  return (
+    a.c < b.c + b.cs &&
+    a.c + a.cs > b.c &&
+    a.r < b.r + b.rs &&
+    a.r + a.rs > b.r
+  );
+}
 
-function buildSpotifyMorphedLayout(base) {
-  const sp = base.find((w) => w.type === "spotify");
-  if (!sp) return base;
-  const others = base
-    .filter((w) => w.id !== sp.id)
-    .sort((a, b) => {
-      const pa = MORPH_WIDGET_PRIORITY[a.type] ?? 99;
-      const pb = MORPH_WIDGET_PRIORITY[b.type] ?? 99;
-      if (pa !== pb) return pa - pb;
-      return (b.cs * b.rs) - (a.cs * a.rs);
-    });
+function buildAnchoredMorphedLayout(base, targetWidget, targetCs, targetRs) {
+  if (!targetWidget) return base;
+  const { cols, rows } = gridDims();
+  const cs = Math.min(cols, targetCs);
+  const rs = Math.min(rows, targetRs);
+  const newC = targetWidget.c + cs - 1 <= cols ? targetWidget.c : Math.max(1, cols - cs + 1);
+  const newR = targetWidget.r + rs - 1 <= rows ? targetWidget.r : Math.max(1, rows - rs + 1);
+  const expanded = { ...targetWidget, c: newC, r: newR, cs, rs };
 
-  if (orientationMode === "portrait") {
-    const morphed = [{ ...sp, c: 1, r: 1, cs: 4, rs: 3 }];
-    const slots = [
-      { c: 1, r: 4, cs: 2, rs: 1 },
-      { c: 3, r: 4, cs: 2, rs: 1 },
-      { c: 1, r: 5, cs: 2, rs: 2 },
-      { c: 3, r: 5, cs: 2, rs: 2 },
-    ];
-    others.slice(0, slots.length).forEach((w, idx) => {
-      morphed.push({ ...w, ...slots[idx] });
-    });
-    return morphed;
+  const occupied = Array.from({ length: rows + 1 }, () => Array(cols + 1).fill(false));
+  const mark = (w) => {
+    for (let r = w.r; r < w.r + w.rs; r++) {
+      for (let c = w.c; c < w.c + w.cs; c++) {
+        if (r >= 1 && r <= rows && c >= 1 && c <= cols) occupied[r][c] = true;
+      }
+    }
+  };
+  const canFit = (c, r, wCs, wRs) => {
+    if (c < 1 || r < 1 || c + wCs - 1 > cols || r + wRs - 1 > rows) return false;
+    for (let rr = r; rr < r + wRs; rr++) {
+      for (let cc = c; cc < c + wCs; cc++) {
+        if (occupied[rr][cc]) return false;
+      }
+    }
+    return true;
+  };
+  const findSpot = (wCs, wRs) => {
+    for (let r = 1; r <= rows - wRs + 1; r++) {
+      for (let c = 1; c <= cols - wCs + 1; c++) {
+        if (canFit(c, r, wCs, wRs)) return { c, r, cs: wCs, rs: wRs };
+      }
+    }
+    return null;
+  };
+
+  mark(expanded);
+  const morphed = [expanded];
+  const displaced = [];
+
+  for (const w of base) {
+    if (w.id === targetWidget.id) continue;
+    if (!rectsOverlap(w, expanded) && canFit(w.c, w.r, w.cs, w.rs)) {
+      mark(w);
+      morphed.push(w);
+    } else {
+      displaced.push(w);
+    }
   }
 
-  const morphed = [{ ...sp, c: 1, r: 1, cs: 4, rs: 4 }];
-  const slots = [
-    { c: 5, r: 1, cs: 2, rs: 2 },
-    { c: 5, r: 3, cs: 2, rs: 2 },
-  ];
-  others.slice(0, slots.length).forEach((w, idx) => {
-    morphed.push({ ...w, ...slots[idx] });
-  });
+  // Pack displaced widgets into any remaining empty grid space
+  for (const w of displaced) {
+    const candidates = [
+      [Math.min(cols, w.cs), Math.min(rows, w.rs)],
+      [Math.min(2, cols), Math.min(2, rows)],
+      [Math.min(2, cols), 1],
+      [1, Math.min(2, rows)],
+      [1, 1],
+    ];
+    for (const [tryCs, tryRs] of candidates) {
+      const spot = findSpot(tryCs, tryRs);
+      if (spot) {
+        const placed = { ...w, ...spot };
+        mark(placed);
+        morphed.push(placed);
+        break;
+      }
+    }
+  }
+
   return morphed;
 }
 
 function displayedWidgets() {
   const base = currentWidgets();
-  if (!editMode && spotifyMorphActive) {
-    return buildSpotifyMorphedLayout(base);
+  if (editMode) return base;
+
+  const isPort = orientationMode === "portrait";
+  const psWidget = polestarMorphActive ? base.find((w) => w.type === "polestar") : null;
+  const spWidget = spotifyMorphActive ? base.find((w) => w.type === "spotify") : null;
+
+  if (psWidget && (polestarMorphMode === "maximized" || !spWidget || spotifyMorphMode !== "maximized")) {
+    return buildAnchoredMorphedLayout(base, psWidget, 4, isPort ? 4 : 4);
+  }
+  if (spWidget) {
+    return buildAnchoredMorphedLayout(base, spWidget, 4, isPort ? 3 : 4);
   }
   return base;
 }
@@ -1360,6 +1460,7 @@ function toggleEditMode(on) {
   if (editMode) {
     clearSpotifyMorphGrace();
     spotifyMorphActive = false;
+    polestarMorphActive = false;
     updateHeroMorphPill();
   }
   selection = null;
@@ -1370,8 +1471,9 @@ function toggleEditMode(on) {
     document.getElementById("picker-bar").classList.remove("open");
   }
   renderGrid();
-  if (!editMode && liveData.spotify) {
-    evaluateSpotifyMorph(liveData.spotify);
+  if (!editMode) {
+    if (liveData.spotify) evaluateSpotifyMorph(liveData.spotify);
+    if (liveData.polestar) evaluatePolestarMorph(liveData.polestar);
   }
 }
 
@@ -1682,6 +1784,430 @@ function updateWidgetKaraokeLines(posMs) {
   }
 }
 
+let polestarChargersState = {
+  key: "",
+  fetchedAt: 0,
+  loading: false,
+  chargers: [],
+  selectedIdx: 0,
+  popoverOpen: false,
+  lat: null,
+  lon: null,
+};
+
+let polestarMapView = {
+  lat: null,
+  lon: null,
+  zoom: 16,
+  userMoved: false,
+};
+let polestarMapFetchTimer = null;
+
+function getPolestarTargetCoords(ps) {
+  if (ps && ps.latitude != null && ps.longitude != null) {
+    return { lat: Number(ps.latitude), lon: Number(ps.longitude) };
+  }
+  const saved = getSavedLocation();
+  if (saved) return { lat: saved.lat, lon: saved.lon };
+  return { lat: null, lon: null };
+}
+
+function mapRadiusForZoom(zoom) {
+  if (zoom <= 11) return 18;
+  if (zoom === 12) return 10;
+  if (zoom === 13) return 6;
+  if (zoom === 14) return 3.5;
+  return 2.0;
+}
+
+async function ensurePolestarChargers(ps, forceCenter = null) {
+  const carCoords = getPolestarTargetCoords(ps);
+  const target = forceCenter || carCoords;
+  if (target.lat == null || target.lon == null || Number.isNaN(target.lat) || Number.isNaN(target.lon)) return;
+  if (polestarMapView.lat == null || !polestarMapView.userMoved) {
+    polestarMapView.lat = carCoords.lat;
+    polestarMapView.lon = carCoords.lon;
+  }
+  const radiusKm = mapRadiusForZoom(polestarMapView.zoom);
+  const key = `${target.lat.toFixed(3)},${target.lon.toFixed(3)},${radiusKm}`;
+  const isStale = Date.now() - (polestarChargersState.fetchedAt || 0) >= 120_000;
+  if (polestarChargersState.key === key && !isStale) return;
+  const firstLoad = !polestarChargersState.chargers.length;
+  polestarChargersState = {
+    key,
+    fetchedAt: Date.now(),
+    loading: firstLoad,
+    chargers: polestarChargersState.chargers,
+    selectedIdx: polestarChargersState.selectedIdx || 0,
+    popoverOpen: polestarChargersState.popoverOpen,
+    lat: target.lat,
+    lon: target.lon,
+  };
+  if (firstLoad) refreshWidgetsOfType("polestar");
+  try {
+    const res = await fetch(`/api/polestar/chargers?lat=${target.lat}&lon=${target.lon}&radius_km=${radiusKm}`);
+    const data = await res.json();
+    if (polestarChargersState.key !== key) return;
+    polestarChargersState.loading = false;
+    polestarChargersState.fetchedAt = Date.now();
+    polestarChargersState.chargers = Array.isArray(data.chargers) ? data.chargers : [];
+    if (!polestarMapView.userMoved && polestarChargersState.chargers.length) {
+      const refDist = polestarChargersState.chargers[Math.min(2, polestarChargersState.chargers.length - 1)]?.distance_km ?? 1.5;
+      polestarMapView.zoom = refDist <= 0.8 ? 16 : refDist <= 2.0 ? 15 : 14;
+    }
+    if (firstLoad) {
+      refreshWidgetsOfType("polestar");
+    } else {
+      updatePolestarMapDom();
+      if (polestarChargersState.popoverOpen) updatePolestarPopoverDom(null);
+    }
+  } catch (e) {
+    if (polestarChargersState.key === key) {
+      polestarChargersState.loading = false;
+      refreshWidgetsOfType("polestar");
+    }
+  }
+}
+
+setInterval(() => {
+  if (!polestarMorphActive || editMode) return;
+  const homeActive = document.getElementById("screen-home")?.classList.contains("active");
+  const mapOpen = Boolean(document.getElementById("polestar-charger-map"));
+  if (!homeActive || !mapOpen) return;
+  if (polestarMapView.lat != null && polestarMapView.lon != null) {
+    ensurePolestarChargers(liveData.polestar, { lat: polestarMapView.lat, lon: polestarMapView.lon });
+  }
+}, 120_000);
+
+function selectPolestarCharger(idx, badgeEl = null) {
+  const prevRect = badgeEl ? badgeEl.getBoundingClientRect() : null;
+  polestarChargersState.selectedIdx = idx;
+  polestarChargersState.popoverOpen = true;
+  updatePolestarMapDom();
+  updatePolestarPopoverDom(prevRect);
+}
+
+function closePolestarChargerPopover() {
+  polestarChargersState.popoverOpen = false;
+  updatePolestarMapDom();
+  updatePolestarPopoverDom(null);
+}
+
+function latLonToTileXY(lat, lon, zoom) {
+  const n = Math.pow(2, zoom);
+  const x = ((lon + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const y =
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  return { x, y };
+}
+
+function tileXYToLatLon(x, y, zoom) {
+  const n = Math.pow(2, zoom);
+  const lon = (x / n) * 360 - 180;
+  const latRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n)));
+  return { lat: (latRad * 180) / Math.PI, lon };
+}
+
+function zoomPolestarMap(delta) {
+  polestarMapView.zoom = Math.max(11, Math.min(18, polestarMapView.zoom + delta));
+  polestarMapView.userMoved = true;
+  updatePolestarMapDom();
+  scheduleChargersRefetch();
+}
+
+function recenterPolestarMap() {
+  const car = getPolestarTargetCoords(liveData.polestar);
+  if (car.lat == null || car.lon == null) return;
+  polestarMapView.lat = car.lat;
+  polestarMapView.lon = car.lon;
+  polestarMapView.zoom = 16;
+  polestarMapView.userMoved = false;
+  updatePolestarMapDom();
+  ensurePolestarChargers(liveData.polestar, car);
+}
+
+function scheduleChargersRefetch() {
+  clearTimeout(polestarMapFetchTimer);
+  polestarMapFetchTimer = setTimeout(() => {
+    if (polestarMapView.lat != null && polestarMapView.lon != null) {
+      ensurePolestarChargers(liveData.polestar, { lat: polestarMapView.lat, lon: polestarMapView.lon });
+    }
+  }, 280);
+}
+
+function startPolestarMapPan(ev) {
+  if (ev.button !== 0 || ev.target.closest(".charger-pin, .charger-map-ctrl-btn")) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const mapEl = ev.currentTarget;
+  const startX = ev.clientX;
+  const startY = ev.clientY;
+  const startCenter = latLonToTileXY(polestarMapView.lat, polestarMapView.lon, polestarMapView.zoom);
+  mapEl.classList.add("panning");
+
+  const onMove = (moveEv) => {
+    const dxPx = moveEv.clientX - startX;
+    const dyPx = moveEv.clientY - startY;
+    const nextPt = tileXYToLatLon(
+      startCenter.x - dxPx / 256,
+      startCenter.y - dyPx / 256,
+      polestarMapView.zoom
+    );
+    polestarMapView.lat = Math.max(-85, Math.min(85, nextPt.lat));
+    polestarMapView.lon = nextPt.lon;
+    polestarMapView.userMoved = true;
+    updatePolestarMapDom();
+  };
+
+  const onUp = () => {
+    mapEl.classList.remove("panning");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    scheduleChargersRefetch();
+  };
+
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+}
+
+function onPolestarMapWheel(ev) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const delta = ev.deltaY < 0 ? 1 : -1;
+  zoomPolestarMap(delta);
+}
+
+function buildPolestarMapInnerHtml(viewLat, viewLon, zoom) {
+  const car = getPolestarTargetCoords(liveData.polestar);
+  const center = latLonToTileXY(viewLat, viewLon, zoom);
+  const baseTileX = Math.floor(center.x);
+  const baseTileY = Math.floor(center.y);
+  const fracX = (center.x - baseTileX) * 256;
+  const fracY = (center.y - baseTileY) * 256;
+
+  let tilesHtml = "";
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const tx = baseTileX + dx;
+      const ty = baseTileY + dy;
+      const leftPx = (dx * 256 - fracX).toFixed(1);
+      const topPx = (dy * 256 - fracY).toFixed(1);
+      tilesHtml += `<img class="charger-map-tile" data-tile="${zoom}/${tx}/${ty}" src="https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png" alt="" draggable="false" style="left:calc(50% + ${leftPx}px);top:calc(50% + ${topPx}px)" />`;
+    }
+  }
+
+  let carPinHtml = "";
+  if (car.lat != null && car.lon != null) {
+    const carPt = latLonToTileXY(car.lat, car.lon, zoom);
+    const carDx = ((carPt.x - center.x) * 256).toFixed(1);
+    const carDy = ((carPt.y - center.y) * 256).toFixed(1);
+    carPinHtml = `<div class="car-map-pin" style="left:calc(50% + ${carDx}px);top:calc(50% + ${carDy}px)" title="Polestar 2 Location"></div>`;
+  }
+
+  const list = polestarChargersState.chargers || [];
+  const selIdx = Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1));
+  const pinsHtml = list
+    .map((c, idx) => {
+      const pt = latLonToTileXY(c.lat, c.lon, zoom);
+      const dxPx = ((pt.x - center.x) * 256).toFixed(1);
+      const dyPx = ((pt.y - center.y) * 256).toFixed(1);
+      const hasAvail = c.available != null && c.capacity != null;
+      const dotColor = hasAvail ? (c.available > 0 ? "#4ade80" : "#f59e0b") : "#4ade80";
+      const label = hasAvail ? `${c.available}/${c.capacity}` : "EV";
+      return `<button type="button" class="charger-pin ${idx === selIdx && polestarChargersState.popoverOpen ? "selected" : ""}" style="left:calc(50% + ${dxPx}px);top:calc(50% + ${dyPx}px)" onclick="event.stopPropagation(); selectPolestarCharger(${idx}, this)" title="${escapeHtml(c.name)}"><span class="pin-dot" style="background:${dotColor}"></span>${escapeHtml(label)}</button>`;
+    })
+    .join("");
+
+  return { tilesHtml, carPinHtml, pinsHtml };
+}
+
+function updatePolestarMapDom() {
+  const mapEl = document.getElementById("polestar-charger-map");
+  if (!mapEl || polestarMapView.lat == null || polestarMapView.lon == null) return;
+  const viewLat = polestarMapView.lat;
+  const viewLon = polestarMapView.lon;
+  const zoom = polestarMapView.zoom;
+  const center = latLonToTileXY(viewLat, viewLon, zoom);
+  const baseTileX = Math.floor(center.x);
+  const baseTileY = Math.floor(center.y);
+  const fracX = (center.x - baseTileX) * 256;
+  const fracY = (center.y - baseTileY) * 256;
+
+  // Reconcile tile <img> elements in place so existing tiles never flicker
+  const tilesLayer = mapEl.querySelector(".charger-map-tiles");
+  if (tilesLayer) {
+    const needed = new Map();
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const tx = baseTileX + dx;
+        const ty = baseTileY + dy;
+        const key = `${zoom}/${tx}/${ty}`;
+        needed.set(key, {
+          tx,
+          ty,
+          left: `calc(50% + ${(dx * 256 - fracX).toFixed(1)}px)`,
+          top: `calc(50% + ${(dy * 256 - fracY).toFixed(1)}px)`,
+        });
+      }
+    }
+    const existing = new Map();
+    tilesLayer.querySelectorAll(".charger-map-tile").forEach((img) => {
+      const k = img.dataset.tile;
+      if (!needed.has(k)) {
+        img.remove();
+      } else {
+        existing.set(k, img);
+      }
+    });
+    needed.forEach((info, key) => {
+      let img = existing.get(key);
+      if (!img) {
+        img = document.createElement("img");
+        img.className = "charger-map-tile";
+        img.dataset.tile = key;
+        img.src = `https://tile.openstreetmap.org/${zoom}/${info.tx}/${info.ty}.png`;
+        img.alt = "";
+        img.draggable = false;
+        tilesLayer.appendChild(img);
+      }
+      img.style.left = info.left;
+      img.style.top = info.top;
+    });
+  }
+
+  const pinsLayer = mapEl.querySelector(".charger-map-pins");
+  if (pinsLayer) {
+    const { carPinHtml, pinsHtml } = buildPolestarMapInnerHtml(viewLat, viewLon, zoom);
+    pinsLayer.innerHTML = carPinHtml + pinsHtml;
+  }
+  if (polestarChargersState.popoverOpen) {
+    positionPolestarPopover();
+  }
+}
+
+function positionPolestarPopover() {
+  const mapEl = document.getElementById("polestar-charger-map");
+  const pop = document.getElementById("polestar-charger-popover");
+  if (!mapEl || !pop || !polestarChargersState.popoverOpen) return;
+  const list = polestarChargersState.chargers || [];
+  const c = list[Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1))];
+  if (!c || polestarMapView.lat == null || polestarMapView.lon == null) return;
+
+  const center = latLonToTileXY(polestarMapView.lat, polestarMapView.lon, polestarMapView.zoom);
+  const pt = latLonToTileXY(c.lat, c.lon, polestarMapView.zoom);
+  const mapW = mapEl.clientWidth || 400;
+  const mapH = mapEl.clientHeight || 300;
+  const pinX = mapW / 2 + (pt.x - center.x) * 256;
+  const pinY = mapH / 2 + (pt.y - center.y) * 256;
+
+  const popW = pop.offsetWidth || 250;
+  const popH = pop.offsetHeight || 112;
+  const left = Math.max(10, Math.min(mapW - popW - 10, pinX - popW / 2));
+  const top = Math.max(10, Math.min(mapH - popH - 10, pinY - popH / 2));
+  pop.style.left = `${left.toFixed(1)}px`;
+  pop.style.top = `${top.toFixed(1)}px`;
+}
+
+function updatePolestarPopoverDom(fromRect = null) {
+  const mapEl = document.getElementById("polestar-charger-map");
+  if (!mapEl) return;
+  let pop = document.getElementById("polestar-charger-popover");
+  if (!polestarChargersState.popoverOpen) {
+    if (pop) pop.remove();
+    return;
+  }
+  const html = renderPolestarChargerPopover();
+  if (!html) {
+    if (pop) pop.remove();
+    return;
+  }
+  const temp = document.createElement("div");
+  temp.innerHTML = html.trim();
+  const nextPop = temp.firstElementChild;
+  if (pop) pop.replaceWith(nextPop);
+  else mapEl.appendChild(nextPop);
+  pop = nextPop;
+  positionPolestarPopover();
+
+  if (fromRect) {
+    const last = pop.getBoundingClientRect();
+    const dx = fromRect.left + fromRect.width / 2 - (last.left + last.width / 2);
+    const dy = fromRect.top + fromRect.height / 2 - (last.top + last.height / 2);
+    const sx = Math.max(0.18, fromRect.width / Math.max(1, last.width));
+    const sy = Math.max(0.2, fromRect.height / Math.max(1, last.height));
+    pop.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+    pop.style.opacity = "0.55";
+    pop.style.transition = "none";
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        pop.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease";
+        pop.style.transform = "";
+        pop.style.opacity = "1";
+      });
+    });
+  }
+}
+
+function renderPolestarChargerPopover() {
+  if (!polestarChargersState.popoverOpen) return "";
+  const list = polestarChargersState.chargers || [];
+  const c = list[Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1))];
+  if (!c) return "";
+  const hasAvail = c.available != null && c.capacity != null;
+  const availClass = hasAvail && c.available === 0 ? "full" : "";
+  const availText = hasAvail
+    ? `${c.available}/${c.capacity} available`
+    : (c.capacity ? `${c.capacity} stalls` : "Public EV");
+  const opText = c.operator && c.operator !== c.name ? c.operator : "Public Charger";
+  return `
+    <div id="polestar-charger-popover" class="charger-popover" onclick="event.stopPropagation()">
+      <div class="popover-head">
+        <div class="popover-title">${escapeHtml(c.name)}</div>
+        <button type="button" class="popover-close" onclick="event.stopPropagation(); closePolestarChargerPopover()" aria-label="Close">×</button>
+      </div>
+      <div class="popover-meta">
+        <span class="avail-pill ${availClass}">${escapeHtml(availText)}</span>
+        ${c.power_kw ? `<span>${escapeHtml(c.power_kw)}</span>` : ""}
+        <span class="muted">· ${c.distance_km.toFixed(2)} km</span>
+      </div>
+      <div class="popover-foot">
+        <span class="muted">${escapeHtml(opText)}</span>
+        <a class="maps-btn" href="https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}" target="_blank" rel="noopener">Open in Maps ↗</a>
+      </div>
+    </div>
+  `;
+}
+
+function renderPolestarChargersPanel(ps) {
+  ensurePolestarChargers(ps);
+  const car = getPolestarTargetCoords(ps);
+  const viewLat = polestarMapView.lat ?? car.lat;
+  const viewLon = polestarMapView.lon ?? car.lon;
+  if (polestarChargersState.loading || viewLat == null || viewLon == null) {
+    return `<div class="charger-map-empty muted">Finding closest chargers…</div>`;
+  }
+  const { tilesHtml, carPinHtml, pinsHtml } = buildPolestarMapInnerHtml(viewLat, viewLon, polestarMapView.zoom);
+
+  return `
+    <div id="polestar-charger-map" class="charger-map" onpointerdown="startPolestarMapPan(event)" onwheel="onPolestarMapWheel(event)">
+      <div class="charger-map-tiles" aria-hidden="true">${tilesHtml}</div>
+      <div class="charger-map-pins">${carPinHtml}${pinsHtml}</div>
+      <div class="charger-map-controls">
+        <button type="button" class="charger-map-ctrl-btn" title="Zoom in" onclick="event.stopPropagation(); zoomPolestarMap(1)">+</button>
+        <button type="button" class="charger-map-ctrl-btn" title="Zoom out" onclick="event.stopPropagation(); zoomPolestarMap(-1)">−</button>
+        <button type="button" class="charger-map-ctrl-btn" title="Center on car" onclick="event.stopPropagation(); recenterPolestarMap()">⌖</button>
+      </div>
+      ${renderPolestarChargerPopover()}
+      <span class="charger-map-attr">© OpenStreetMap</span>
+    </div>
+  `;
+}
+
+function positionPopoverAfterRender() {
+  requestAnimationFrame(positionPolestarPopover);
+}
+
 function populateWidgetContent(tile, w) {
   const removeBtn = editMode
     ? `<button class="widget-remove" onclick="event.stopPropagation(); removeWidget(${w.id})">×</button>`
@@ -1786,8 +2312,46 @@ function populateWidgetContent(tile, w) {
       )
       .join("");
     const socFillClass = isLowBattery ? "low" : isChargeComplete ? "complete" : "";
+    const isLowThreshold = Boolean(connected && ps.battery_pct != null && socPct <= polestarLowThreshold);
+    const morphBtnHtml = renderMorphModeBtn(polestarMorphMode, "cyclePolestarMorphMode");
+
+    if (polestarMorphActive && !editMode) {
+      const stageClass = polestarMorphMode === "maximized" && !isLowThreshold ? "maximized" : "active";
+      const odoShort = connected && ps.odometer_km != null ? `${ps.odometer_km.toLocaleString()} km` : "-- km";
+      const plugText = connected ? (ps.charging_status || "Unplugged") : "Demo";
+      const locShort = connected && ps.location_address ? ps.location_address : currentCityName();
+      tile.innerHTML = `
+        <div class="car-morph-split">
+          <div class="car-morph-top-strip">
+            <div class="car-strip-head">
+              <div class="car-strip-main">
+                <span class="widget-title">${escapeHtml(title)}</span>
+                <span class="car-morph-soc" style="${isLowThreshold ? "color:#fbbf24" : ""}">${socPct}%</span>
+                <span class="muted" style="font-size:12px">· ${escapeHtml(rangeStr.replace(" range", ""))}</span>
+                <span class="car-inline-status muted">· ${escapeHtml(plugText)}</span>
+              </div>
+              <div class="car-strip-meta">
+                <span class="muted" style="font-size:11px">${escapeHtml(odoShort)}</span>
+                <span class="muted" style="font-size:11px">·</span>
+                <span class="muted car-strip-loc" title="${escapeHtml(locShort)}">${escapeHtml(locShort)}</span>
+                ${morphBtnHtml}
+                <button class="chip sp-expand-btn" title="Polestar Details" onclick="event.stopPropagation(); openPolestarModal()">⤢</button>
+              </div>
+            </div>
+            <div class="soc-bar-track" style="height:4px;margin:0"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
+          </div>
+          <div class="car-morph-right">
+            ${renderPolestarChargersPanel(ps)}
+          </div>
+        </div>
+        <div class="spotify-morph-stage-bar ${stageClass}"></div>
+      `;
+      if (polestarChargersState.popoverOpen) positionPopoverAfterRender();
+      return;
+    }
+
     tile.innerHTML = `
-      ${header(title, `<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
+      ${header(title, `${morphBtnHtml}<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
       <div class="polestar-body">
         <div class="polestar-visual">
           <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
@@ -3120,6 +3684,11 @@ function renderPolestarModal() {
   const form = document.getElementById("polestar-connect-form");
   const actions = document.getElementById("polestar-connected-actions");
   if (!badge || !form || !actions) return;
+
+  const threshSlider = document.getElementById("ps-modal-threshold");
+  const threshLabel = document.getElementById("ps-modal-threshold-val");
+  if (threshSlider) threshSlider.value = String(polestarLowThreshold);
+  if (threshLabel) threshLabel.textContent = `${polestarLowThreshold}%`;
 
   if (ps && ps.connected) {
     badge.className = "fit-badge ok";

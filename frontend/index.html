@@ -580,6 +580,16 @@
 
         <div id="polestar-modal-details" class="muted" style="font-size:12px"></div>
 
+        <div class="bambu-connect-box" style="padding:10px 12px">
+          <div class="modal-head" style="margin-bottom:0">
+            <div>
+              <div class="label">AUTO-MORPH THRESHOLD</div>
+              <div class="muted" style="font-size:12px">Expand to charger map when battery is at or below <strong id="ps-modal-threshold-val">20%</strong></div>
+            </div>
+            <input id="ps-modal-threshold" type="range" min="5" max="50" value="20" style="width:110px;accent-color:var(--accent);cursor:pointer" oninput="setPolestarThreshold(this.value)" />
+          </div>
+        </div>
+
         <div id="polestar-cached-box" class="bambu-connect-box" style="display:none">
           <div id="polestar-cached-msg" class="muted" style="font-size:12px">Cached OAuth session found.</div>
           <div class="modal-head">

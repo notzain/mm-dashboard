@@ -444,6 +444,27 @@ async fn api_polestar_connect(Json(body): Json<PolestarConnectBody>) -> impl Int
     }
 }
 
+#[derive(Deserialize)]
+struct ChargerParams {
+    lat: f64,
+    lon: f64,
+    #[serde(default)]
+    radius_km: Option<f64>,
+}
+
+async fn api_polestar_chargers(Query(params): Query<ChargerParams>) -> impl IntoResponse {
+    let res = tokio::task::spawn_blocking(move || {
+        services::polestar::fetch_nearby_chargers(params.lat, params.lon, params.radius_km)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("Task failed: {e}")));
+
+    match res {
+        Ok(chargers) => Json(serde_json::json!({ "ok": true, "chargers": chargers })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "chargers": [], "error": e })),
+    }
+}
+
 async fn api_polestar_disconnect() -> Json<serde_json::Value> {
     tokio::task::spawn_blocking(services::polestar::disconnect_polestar)
         .await
@@ -1118,6 +1139,7 @@ async fn main() {
         .route("/api/polestar/refresh", post(api_polestar_refresh))
         .route("/api/polestar/connect", post(api_polestar_connect))
         .route("/api/polestar/disconnect", post(api_polestar_disconnect))
+        .route("/api/polestar/chargers", get(api_polestar_chargers))
         .route("/api/printables/search", get(api_printables_search))
         .route("/api/printables/detail", get(api_printables_detail))
         .route("/api/printables/stl", get(api_printables_stl))
@@ -1157,6 +1179,13 @@ async fn main() {
         .nest_service("/assets", ServeDir::new("assets"))
         .with_state(state)
         .fallback_service(ServeDir::new("frontend"));
+
+    tokio::spawn(async {
+        loop {
+            let _ = tokio::task::spawn_blocking(services::polestar::warm_ndw_cache).await;
+            tokio::time::sleep(std::time::Duration::from_secs(1200)).await;
+        }
+    });
 
     let addr = std::env::var("MM_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
     println!("MM Home running at http://{addr}");

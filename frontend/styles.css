@@ -1908,6 +1908,289 @@ html[data-orientation="portrait"] .bambu-inputs {
   filter: blur(4px);
 }
 
+.car-morph-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+.car-morph-top-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.car-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.car-strip-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.car-strip-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.car-strip-loc {
+  font-size: 11px;
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.car-inline-status {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.car-morph-soc {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+}
+.car-morph-right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.charger-map {
+  position: relative;
+  flex: 1;
+  min-height: 130px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--surface);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+.charger-map.panning {
+  cursor: grabbing;
+}
+.charger-map-pins {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.charger-map-pins .charger-pin,
+.charger-map-pins .car-map-pin {
+  pointer-events: auto;
+}
+.charger-map-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 5;
+}
+.charger-map-ctrl-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+}
+.charger-map-ctrl-btn:hover {
+  border-color: var(--accent);
+}
+.charger-map-tiles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  filter: invert(100%) hue-rotate(180deg) brightness(94%) contrast(90%) saturate(75%);
+}
+[data-theme="daylight"] .charger-map-tiles,
+[data-theme="paper"] .charger-map-tiles {
+  filter: none;
+}
+.charger-map-tile {
+  position: absolute;
+  width: 256px;
+  height: 256px;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  pointer-events: none;
+}
+.charger-map-attr {
+  position: absolute;
+  right: 7px;
+  bottom: 5px;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.45);
+  background: rgba(0, 0, 0, 0.45);
+  padding: 1px 5px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 4;
+}
+.car-map-pin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 2.5px solid #0f172a;
+  box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.22);
+  z-index: 3;
+}
+.charger-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+  z-index: 2;
+}
+.charger-pin.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, var(--card));
+  z-index: 4;
+}
+.charger-pin .pin-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+}
+.charger-popover {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  width: min(260px, calc(100% - 20px));
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+  z-index: 6;
+  transform-origin: center;
+}
+.popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.popover-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.popover-close {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.popover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  font-size: 11px;
+}
+.avail-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.avail-pill.full {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+.popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  font-size: 11px;
+}
+.maps-btn {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.charger-map-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  border-radius: 14px;
+  border: 1px dashed var(--border);
+}
+
+html[data-orientation="portrait"] .car-morph-split {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+  gap: 10px;
+}
+html[data-orientation="portrait"] .car-morph-left {
+  gap: 6px;
+}
+html[data-orientation="portrait"] .car-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+html[data-orientation="portrait"] .car-stat-box {
+  padding: 5px 8px;
+}
+
 .spotify-morph-split {
   display: grid;
   grid-template-columns: 5fr 7fr;
