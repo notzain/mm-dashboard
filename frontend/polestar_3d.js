@@ -8,9 +8,15 @@ const POLESTAR_PALETTE = {
 };
 
 class Polestar3DViewer {
-  constructor(canvas, colorName = "Thunder") {
+  constructor(canvas, colorName = "Thunder", env = {}) {
     this.canvas = canvas;
     this.colorName = colorName;
+    this.env = {
+      kind: "cloudy",
+      isDay: true,
+      charging: false,
+      ...env,
+    };
     this.gl = canvas.getContext("webgl", { antialias: true, alpha: true });
     this.yaw = 0.6;
     this.pitch = 0.26;
@@ -20,9 +26,16 @@ class Polestar3DViewer {
     this.lastY = 0;
     this.rafId = null;
     this.parts = [];
+    this.frontDir = [1, 0];
+    this.userOrbited = false;
+    this.yaw = this._heroYaw();
+    this.elapsed = 0;
+    this._lastFrame = performance.now();
+    this.particles = this._initParticles(180);
 
     if (this.gl) {
       this._initShaders();
+      this._buildGroundPlane();
       this._buildShadowDisc();
       this._buildCarGeometry();
       this._bindEvents();
@@ -31,10 +44,36 @@ class Polestar3DViewer {
     }
   }
 
+  _initParticles(count) {
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      out.push({
+        x: (Math.random() - 0.5) * 8.0,
+        y: Math.random() * 4.5,
+        z: (Math.random() - 0.5) * 8.0,
+        speed: 0.7 + Math.random() * 0.6,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+    return out;
+  }
+
+  setEnvironment(env = {}) {
+    this.env = { ...this.env, ...env };
+  }
+
+  _heroYaw() {
+    const [fx, fz] = this.frontDir || [1, 0];
+    return 0.55 - Math.atan2(fx, fz);
+  }
+
   resetView() {
-    this.yaw = 0.6;
+    this.userOrbited = false;
+    this.userZoomed = false;
+    this.yaw = this._heroYaw();
     this.pitch = 0.26;
-    this.camDist = 5.1;
+    const isDriving = this.env.lights === "driving" || (this.env.lights !== "off" && this.env.driving);
+    this.camDist = isDriving ? 6.1 : 5.1;
   }
 
   _bindEvents() {
@@ -42,6 +81,7 @@ class Polestar3DViewer {
     this.canvas.addEventListener("mousedown", (e) => {
       e.stopPropagation();
       this.dragging = true;
+      this.userOrbited = true;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       this.canvas.style.cursor = "grabbing";
@@ -62,6 +102,7 @@ class Polestar3DViewer {
     this.canvas.addEventListener("wheel", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      this.userZoomed = true;
       this.camDist = Math.max(2.8, Math.min(8.5, this.camDist + e.deltaY * 0.004));
     }, { passive: false });
   }
@@ -76,6 +117,18 @@ class Polestar3DViewer {
 
       const gl = this.gl;
       this.parts = [];
+      const frontMesh = loaded.find((m) => m.kind === "head_glass" && m.verts.length >= 6) ||
+        loaded.find((m) => m.kind === "head" && m.verts.length >= 6);
+      if (frontMesh) {
+        let sx = 0, sz = 0;
+        for (let i = 0; i < frontMesh.verts.length; i += 6) {
+          sx += frontMesh.verts[i];
+          sz += frontMesh.verts[i + 2];
+        }
+        const len = Math.hypot(sx, sz) || 1;
+        this.frontDir = [sx / len, sz / len];
+        if (!this.userOrbited) this.yaw = this._heroYaw();
+      }
       for (const m of loaded) {
         const bufObj = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, bufObj);
@@ -86,7 +139,8 @@ class Polestar3DViewer {
           kind: m.kind,
           baseColor: m.baseColor,
           gloss: m.kind === "glass" ? 0.85 : 0.55,
-          emissive: 0.0,
+          emissive: (m.kind === "head" || m.kind === "tail") ? 1.0 : 0.0,
+          pivot: m.pivot || null,
         });
       }
     } catch (e) {
@@ -105,6 +159,20 @@ class Polestar3DViewer {
 
   _initShaders() {
     const gl = this.gl;
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    };
+    const link = (vsSrc, fsSrc) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(p);
+      return p;
+    };
+
     const vs = `
       attribute vec3 aPos;
       attribute vec3 aNorm;
@@ -112,9 +180,11 @@ class Polestar3DViewer {
       uniform mat4 uModel;
       varying vec3 vNorm;
       varying vec3 vPos;
+      varying vec3 vLocal;
       void main() {
         vNorm = mat3(uModel) * aNorm;
         vPos = (uModel * vec4(aPos, 1.0)).xyz;
+        vLocal = aPos;
         gl_Position = uMVP * vec4(aPos, 1.0);
       }
     `;
@@ -122,14 +192,59 @@ class Polestar3DViewer {
       precision mediump float;
       varying vec3 vNorm;
       varying vec3 vPos;
+      varying vec3 vLocal;
       uniform vec4 uColor;
       uniform float uGloss;
       uniform float uEmissive;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunCol;
+      uniform vec3 uAmbCol;
+      uniform vec3 uFogCol;
+      uniform float uFogAmt;
+      uniform vec3 uGlowCol;
+      uniform float uGlowAmt;
+      uniform float uLightsAmt;
+      uniform vec2 uFrontDir;
+      uniform float uRoadOffset;
+      uniform float uDriving;
+      uniform float uCharging;
       void main() {
+        float fwd = dot(vLocal.xz, uFrontDir);
+        float side = vLocal.x * (-uFrontDir.y) + vLocal.z * uFrontDir.x;
+        float absSide = abs(side);
+        if (uEmissive > 2.5) {
+          // Ground disc: radial horizon fog fade + optional moving road + dual headlight beams + rear taillight red glow
+          float d = length(vLocal.xz);
+          float ring = smoothstep(7.5, 1.8, d);
+          vec3 base = mix(uFogCol, uAmbCol * 0.65, ring);
+          if (uDriving > 0.5) {
+            // Subtle asphalt road band & scrolling dashed lane markings
+            float roadMask = smoothstep(2.2, 1.75, absSide);
+            base = mix(base, uAmbCol * 0.42, roadMask * 0.65);
+            float dash = step(0.45, fract((fwd + uRoadOffset) * 0.42));
+            float centerLine = smoothstep(0.08, 0.03, absSide) * dash;
+            float edgeLine = smoothstep(0.05, 0.02, abs(absSide - 1.55));
+            base += vec3(0.85, 0.88, 0.94) * (centerLine * 0.45 + edgeLine * 0.25) * ring;
+          }
+          if (uCharging > 0.5) {
+            float halo = smoothstep(3.4, 1.1, d) * smoothstep(0.5, 1.4, d);
+            base += uGlowCol * halo * uGlowAmt * 0.68;
+          }
+          float beamL = smoothstep(0.9, 2.2, fwd) * smoothstep(0.85, 0.08, abs(side - 0.52));
+          float beamR = smoothstep(0.9, 2.2, fwd) * smoothstep(0.85, 0.08, abs(side + 0.52));
+          float widePool = smoothstep(1.0, 2.4, fwd) * smoothstep(2.1, 0.15, absSide) * 0.45;
+          float headBeam = (beamL + beamR + widePool) * smoothstep(7.2, 2.5, fwd);
+          float tailGlow = smoothstep(-0.9, -2.2, fwd) * smoothstep(-4.8, -2.0, fwd) * smoothstep(1.8, 0.15, absSide);
+          base += vec3(1.0, 0.96, 0.86) * headBeam * uLightsAmt * 0.42;
+          base += vec3(1.0, 0.16, 0.12) * tailGlow * uLightsAmt * 0.36;
+          gl_FragColor = vec4(mix(uFogCol, base, clamp(ring + (1.0 - uFogAmt) * 0.4, 0.0, 1.0)), 1.0);
+          return;
+        }
         if (uEmissive > 1.5) {
           float r = length(vNorm.xz);
-          float alpha = smoothstep(1.0, 0.15, r) * 0.65;
-          gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
+          float alpha = smoothstep(1.0, 0.12, r) * (uCharging > 0.5 ? 0.85 : 0.68);
+          vec3 col = mix(vec3(0.0), uGlowCol, uGlowAmt * (uCharging > 0.5 ? 0.92 : 0.48) * smoothstep(0.15, 0.92, r));
+          gl_FragColor = vec4(col, alpha);
           return;
         }
         if (uEmissive > 0.5) {
@@ -137,28 +252,28 @@ class Polestar3DViewer {
           return;
         }
         vec3 N = normalize(vNorm);
-        vec3 L1 = normalize(vec3(2.0, 3.5, 2.5));
-        vec3 L2 = normalize(vec3(-2.5, 1.5, -1.5));
-        vec3 V = normalize(vec3(0.0, 1.2, 4.5) - vPos);
-        float diff = max(dot(N, L1), 0.0) * 0.72 + max(dot(N, L2), 0.0) * 0.28;
-        vec3 H = normalize(L1 + V);
-        float spec = pow(max(dot(N, H), 0.0), 28.0) * uGloss;
-        vec3 col = uColor.rgb * (0.28 + diff * 0.78) + vec3(spec);
+        vec3 L = normalize(uSunDir);
+        vec3 V = normalize(vec3(0.0, 1.4, 4.8) - vPos);
+        float diff = max(dot(N, L), 0.0);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), 32.0) * uGloss;
+        vec3 col = uColor.rgb * (uAmbCol + uSunCol * diff * 0.92) + uSunCol * spec;
+        // Local light spill from charging underglow, headlights, and taillights
+        if (uCharging > 0.5) {
+          float rocker = smoothstep(0.68, 0.12, vLocal.y);
+          col += uGlowCol * rocker * uGlowAmt * 0.42;
+        }
+        float frontSpill = smoothstep(1.1, 2.2, fwd) * smoothstep(1.2, 0.2, vLocal.y);
+        float rearSpill = smoothstep(-1.1, -2.2, fwd) * smoothstep(1.2, 0.2, vLocal.y);
+        col += uColor.rgb * vec3(1.0, 0.96, 0.86) * frontSpill * uLightsAmt * 0.35;
+        col += uColor.rgb * vec3(1.0, 0.18, 0.14) * rearSpill * uLightsAmt * 0.42;
+        float dist = length(vPos);
+        float fogF = clamp((dist - 2.2) * 0.14 * uFogAmt, 0.0, 0.65);
+        col = mix(col, uFogCol, fogF);
         gl_FragColor = vec4(col, uColor.a);
       }
     `;
-    const compile = (type, src) => {
-      const s = gl.createShader(type);
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      return s;
-    };
-    const prog = gl.createProgram();
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
-    gl.linkProgram(prog);
-    gl.useProgram(prog);
-
+    const prog = link(vs, fs);
     this.prog = prog;
     this.aPos = gl.getAttribLocation(prog, "aPos");
     this.aNorm = gl.getAttribLocation(prog, "aNorm");
@@ -167,9 +282,76 @@ class Polestar3DViewer {
     this.uColor = gl.getUniformLocation(prog, "uColor");
     this.uGloss = gl.getUniformLocation(prog, "uGloss");
     this.uEmissive = gl.getUniformLocation(prog, "uEmissive");
+    this.uSunDir = gl.getUniformLocation(prog, "uSunDir");
+    this.uSunCol = gl.getUniformLocation(prog, "uSunCol");
+    this.uAmbCol = gl.getUniformLocation(prog, "uAmbCol");
+    this.uFogCol = gl.getUniformLocation(prog, "uFogCol");
+    this.uFogAmt = gl.getUniformLocation(prog, "uFogAmt");
+    this.uGlowCol = gl.getUniformLocation(prog, "uGlowCol");
+    this.uGlowAmt = gl.getUniformLocation(prog, "uGlowAmt");
+    this.uLightsAmt = gl.getUniformLocation(prog, "uLightsAmt");
+    this.uFrontDir = gl.getUniformLocation(prog, "uFrontDir");
+    this.uRoadOffset = gl.getUniformLocation(prog, "uRoadOffset");
+    this.uDriving = gl.getUniformLocation(prog, "uDriving");
+    this.uCharging = gl.getUniformLocation(prog, "uCharging");
+
+    // Skybox gradient backdrop shader
+    const skyVs = `attribute vec2 aP; varying vec2 vUv; void main(){ vUv = aP * 0.5 + 0.5; gl_Position = vec4(aP, 0.999, 1.0); }`;
+    const skyFs = `
+      precision mediump float;
+      varying vec2 vUv;
+      uniform vec3 uTop;
+      uniform vec3 uBot;
+      void main() {
+        gl_FragColor = vec4(mix(uBot, uTop, smoothstep(0.15, 0.95, vUv.y)), 1.0);
+      }
+    `;
+    this.skyProg = link(skyVs, skyFs);
+    this.skyPos = gl.getAttribLocation(this.skyProg, "aP");
+    this.skyTop = gl.getUniformLocation(this.skyProg, "uTop");
+    this.skyBot = gl.getUniformLocation(this.skyProg, "uBot");
+    this.skyBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+    // Precipitation particle shader (rain streaks / snow flakes)
+    const pVs = `
+      attribute vec3 aPos;
+      uniform mat4 uVP;
+      void main() { gl_Position = uVP * vec4(aPos, 1.0); gl_PointSize = 2.8; }
+    `;
+    const pFs = `
+      precision mediump float;
+      uniform vec4 uPCol;
+      void main() { gl_FragColor = uPCol; }
+    `;
+    this.pProg = link(pVs, pFs);
+    this.pPos = gl.getAttribLocation(this.pProg, "aPos");
+    this.pVP = gl.getUniformLocation(this.pProg, "uVP");
+    this.pCol = gl.getUniformLocation(this.pProg, "uPCol");
+    this.pBuf = gl.createBuffer();
+
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  _buildGroundPlane() {
+    const gl = this.gl;
+    const verts = [];
+    const segs = 48;
+    const r = 8.0;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      verts.push(0, -0.005, 0, 0, 1, 0);
+      verts.push(Math.cos(a0) * r, -0.005, Math.sin(a0) * r, 0, 1, 0);
+      verts.push(Math.cos(a1) * r, -0.005, Math.sin(a1) * r, 0, 1, 0);
+    }
+    this.groundBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.groundBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    this.groundCount = segs * 3;
   }
 
   _buildShadowDisc() {
@@ -194,12 +376,12 @@ class Polestar3DViewer {
     this.shadowCount = segs * 3;
   }
 
-  _uploadPart(verts, kind, gloss = 0.35, emissive = 0.0) {
+  _uploadPart(verts, kind, gloss = 0.35, emissive = 0.0, pivot = null) {
     const gl = this.gl;
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
-    this.parts.push({ buf, count: verts.length / 6, kind, gloss, emissive });
+    this.parts.push({ buf, count: verts.length / 6, kind, gloss, emissive, pivot });
   }
 
   _buildCarGeometry() {
@@ -232,9 +414,7 @@ class Polestar3DViewer {
     ];
     this._uploadPart(loftSections(roofSections), "body", 0.55, 0.0);
 
-    // 4. Four Wheels (Tires + Alloy Rims)
-    const tireVerts = [];
-    const rimVerts = [];
+    // 4. Four Wheels (Tires + Alloy Rims, uploaded per-wheel with axle pivot for driving spin)
     const wheelPositions = [
       [-1.36, 0.34, -0.84],
       [-1.36, 0.34,  0.84],
@@ -242,11 +422,13 @@ class Polestar3DViewer {
       [ 1.38, 0.34,  0.84],
     ];
     for (const [wx, wy, wz] of wheelPositions) {
-      pushCylinderZ(tireVerts, wx, wy, wz, 0.34, 0.24, 24);
-      pushCylinderZ(rimVerts, wx, wy, wz + (wz > 0 ? 0.02 : -0.02), 0.22, 0.23, 20);
+      const tw = [];
+      const rw = [];
+      pushCylinderZ(tw, wx, wy, wz, 0.34, 0.24, 24);
+      pushCylinderZ(rw, wx, wy, wz + (wz > 0 ? 0.02 : -0.02), 0.22, 0.23, 20);
+      this._uploadPart(tw, "tire", 0.12, 0.0, [wx, wy, wz]);
+      this._uploadPart(rw, "rim", 0.75, 0.0, [wx, wy, wz]);
     }
-    this._uploadPart(tireVerts, "tire", 0.12, 0.0);
-    this._uploadPart(rimVerts, "rim", 0.75, 0.0);
 
     // 5. Signature Rear Lightbar & Front Headlights
     const rearBar = [];
@@ -260,18 +442,35 @@ class Polestar3DViewer {
   }
 
   _startLoop() {
-    const tick = () => {
+    const tick = (now) => {
       if (!document.body.contains(this.canvas)) return;
-      if (!this.dragging) {
-        this.yaw += 0.0018;
+      const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrame) / 1000));
+      this._lastFrame = now;
+      this.elapsed += dt;
+      const isDriving = this.env.lights === "driving" || (this.env.lights !== "off" && this.env.driving);
+      if (!this.dragging && !this.userOrbited) {
+        const hero = this._heroYaw();
+        const targetYaw = isDriving
+          ? hero
+          : hero + Math.sin(this.elapsed * 0.13) * 0.045 + Math.sin(this.elapsed * 0.21) * 0.025;
+        this.yaw += (targetYaw - this.yaw) * Math.min(1, dt * 3.0);
+        if (!isDriving) {
+          const targetPitch = 0.26 + Math.sin(this.elapsed * 0.17) * 0.02;
+          this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 3.0);
+        }
       }
-      this.render();
+      if (!this.userZoomed) {
+        const baseDist = isDriving ? 6.1 : 5.1;
+        const targetDist = isDriving ? baseDist : baseDist + Math.sin(this.elapsed * 0.19) * 0.12;
+        this.camDist += (targetDist - this.camDist) * Math.min(1, dt * 3.0);
+      }
+      this.render(dt);
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
 
-  render() {
+  render(dt = 0.016) {
     const gl = this.gl;
     if (!gl) return;
     const w = this.canvas.clientWidth || 300;
@@ -284,19 +483,65 @@ class Polestar3DViewer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+    const atm = computePolestarAtmosphere(this.env);
+
+    // 1. Skybox backdrop gradient
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.skyProg);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuf);
+    gl.enableVertexAttribArray(this.skyPos);
+    gl.vertexAttribPointer(this.skyPos, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform3fv(this.skyTop, atm.skyTop);
+    gl.uniform3fv(this.skyBot, atm.skyBot);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // 2. 3D Diorama scene
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(this.prog);
+
     const aspect = w / h;
     const proj = p3dPerspective(0.62, aspect, 0.5, 50);
     const view = p3dLookAt([0, 1.55 * (this.camDist / 5.1), this.camDist], [0, 0.62, 0], [0, 1, 0]);
     const model = p3dMul(p3dRotateX(this.pitch * 0.35), p3dRotateY(this.yaw));
-    const mvp = p3dMul(proj, p3dMul(view, model));
+    const vp = p3dMul(proj, view);
+    const mvp = p3dMul(vp, model);
 
     gl.uniformMatrix4fv(this.uMVP, false, mvp);
     gl.uniformMatrix4fv(this.uModel, false, model);
+    gl.uniform3fv(this.uSunDir, atm.sunDir);
+    gl.uniform3fv(this.uSunCol, atm.sunCol);
+    gl.uniform3fv(this.uAmbCol, atm.ambCol);
+    gl.uniform3fv(this.uFogCol, atm.fogCol);
+    gl.uniform1f(this.uFogAmt, atm.fogAmt);
+    gl.uniform2fv(this.uFrontDir, this.frontDir);
+    gl.uniform1f(this.uRoadOffset, atm.driving ? this.elapsed * 3.8 : 0.0);
+    gl.uniform1f(this.uDriving, atm.driving ? 1.0 : 0.0);
+
+    const pulse = atm.charging ? (0.55 + 0.45 * Math.sin(this.elapsed * 2.8)) : 1.0;
+    const glowCol = atm.charging ? [0.10, 1.0, 0.62] : [0.85, 0.92, 1.0];
+    const glowAmt = atm.charging ? pulse : (atm.lightsOn ? 0.72 : 0.0);
+    gl.uniform3fv(this.uGlowCol, glowCol);
+    gl.uniform1f(this.uGlowAmt, glowAmt);
+    gl.uniform1f(this.uLightsAmt, atm.lightsOn ? 0.80 : 0.0);
+    gl.uniform1f(this.uCharging, atm.charging ? 1.0 : 0.0);
 
     const bodyRgb = POLESTAR_PALETTE[this.colorName] || POLESTAR_PALETTE.Thunder;
     const stride = 24;
 
-    // Draw 3D turntable shadow disc at y = 0.002 right under the tires
+    // Ground plane
+    if (this.groundBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.groundBuf);
+      gl.enableVertexAttribArray(this.aPos);
+      gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(this.aNorm);
+      gl.vertexAttribPointer(this.aNorm, 3, gl.FLOAT, false, stride, 12);
+      gl.uniform4f(this.uColor, 0, 0, 0, 1);
+      gl.uniform1f(this.uGloss, 0.0);
+      gl.uniform1f(this.uEmissive, 3.0);
+      gl.drawArrays(gl.TRIANGLES, 0, this.groundCount);
+    }
+
+    // Draw 3D turntable shadow / underglow disc at y = 0.002 right under the tires
     if (this.shadowBuf) {
       gl.depthMask(false);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.shadowBuf);
@@ -311,7 +556,20 @@ class Polestar3DViewer {
       gl.depthMask(true);
     }
 
+    const wheelAngle = atm.driving ? this.elapsed * 11.0 : 0.0;
+    const spinAxis = [this.frontDir[1], 0, -this.frontDir[0]];
+
     for (const p of this.parts) {
+      if (atm.driving && p.pivot) {
+        const [px, py, pz] = p.pivot;
+        const spinMat = p3dMul(p3dTranslate(px, py, pz), p3dMul(p3dAxisAngle(spinAxis, wheelAngle), p3dTranslate(-px, -py, -pz)));
+        const wheelModel = p3dMul(model, spinMat);
+        gl.uniformMatrix4fv(this.uModel, false, wheelModel);
+        gl.uniformMatrix4fv(this.uMVP, false, p3dMul(vp, wheelModel));
+      } else {
+        gl.uniformMatrix4fv(this.uModel, false, model);
+        gl.uniformMatrix4fv(this.uMVP, false, mvp);
+      }
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
       gl.enableVertexAttribArray(this.aPos);
       gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, stride, 0);
@@ -319,19 +577,124 @@ class Polestar3DViewer {
       gl.vertexAttribPointer(this.aNorm, 3, gl.FLOAT, false, stride, 12);
 
       let col = [bodyRgb[0], bodyRgb[1], bodyRgb[2], 1.0];
+      let emissive = p.emissive;
       if (p.kind === "glass") col = [0.07, 0.09, 0.13, 1.0];
       else if (p.kind === "tire") col = [0.10, 0.11, 0.13, 1.0];
       else if (p.kind === "rim") col = [0.76, 0.79, 0.84, 1.0];
-      else if (p.kind === "tail") col = [0.95, 0.22, 0.20, 1.0];
-      else if (p.kind === "head") col = [0.95, 0.97, 1.00, 1.0];
-      else if (p.kind === "fixed" && p.baseColor) col = p.baseColor;
+      else if (p.kind === "tail") {
+        col = atm.lightsOn ? [1.0, 0.22, 0.18, 1.0] : [0.45, 0.10, 0.10, 1.0];
+        emissive = atm.lightsOn ? 1.0 : 0.0;
+      } else if (p.kind === "head") {
+        col = atm.lightsOn ? [1.0, 0.99, 0.92, 1.0] : [0.55, 0.58, 0.62, 1.0];
+        emissive = atm.lightsOn ? 1.0 : 0.0;
+      } else if (p.kind === "head_glass") {
+        col = atm.lightsOn ? [1.0, 0.98, 0.90, 0.95] : [0.65, 0.72, 0.80, 0.35];
+        emissive = atm.lightsOn ? 1.0 : 0.0;
+      } else if (p.kind === "fixed" && p.baseColor) col = p.baseColor;
 
       gl.uniform4f(this.uColor, col[0], col[1], col[2], col[3]);
       gl.uniform1f(this.uGloss, p.gloss);
-      gl.uniform1f(this.uEmissive, p.emissive);
+      gl.uniform1f(this.uEmissive, emissive);
       gl.drawArrays(gl.TRIANGLES, 0, p.count);
     }
+
+    // 3. Precipitation particles (rain / storm / snow)
+    if (atm.kind === "rain" || atm.kind === "storm" || atm.kind === "snow") {
+      const isSnow = atm.kind === "snow";
+      const fallSpeed = isSnow ? 0.8 : 4.2;
+      const coords = [];
+      for (const pt of this.particles) {
+        pt.y -= dt * fallSpeed * pt.speed;
+        if (pt.y < 0) pt.y = 4.5;
+        const sway = isSnow ? Math.sin(this.elapsed * 1.5 + pt.phase) * 0.25 : 0;
+        const px = pt.x + sway;
+        if (isSnow) {
+          coords.push(px, pt.y, pt.z);
+        } else {
+          coords.push(px, pt.y, pt.z, px - 0.04, pt.y + 0.22, pt.z);
+        }
+      }
+      gl.useProgram(this.pProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.pBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(coords), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(this.pPos);
+      gl.vertexAttribPointer(this.pPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(this.pVP, false, vp);
+      gl.uniform4fv(this.pCol, isSnow ? [0.95, 0.97, 1.0, 0.85] : [0.68, 0.82, 1.0, 0.55]);
+      gl.drawArrays(isSnow ? gl.POINTS : gl.LINES, 0, coords.length / 3);
+    }
   }
+}
+
+function computePolestarAtmosphere(env = {}) {
+  const now = new Date();
+  const hour = env.minutes != null ? (Number(env.minutes) / 60) : (now.getHours() + now.getMinutes() / 60);
+  const sunAngle = ((hour - 6) / 13) * Math.PI;
+  let elev = Math.sin(sunAngle);
+  if (env.minutes == null && env.isDay === false && elev > 0) elev = -0.35;
+
+  const isNight = (env.minutes == null && env.isDay === false) || elev < 0.05;
+  const isTwilight = !isNight && elev <= 0.28 || (elev >= -0.22 && elev < 0.05);
+  const sunX = Math.cos(sunAngle) * 3.5;
+  const sunY = Math.max(0.35, elev * 3.8 + 0.5);
+  const sunZ = 2.2;
+
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const lerp3 = (c1, c2, t) => [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)];
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  let skyTop, skyBot, sunCol, ambCol, fogAmt = 0.28;
+  if (elev > 0.25 && (env.minutes != null || env.isDay !== false)) {
+    const t = clamp01((elev - 0.25) / 0.75);
+    skyTop = lerp3([0.15, 0.34, 0.62], [0.11, 0.42, 0.78], t);
+    skyBot = lerp3([0.55, 0.72, 0.88], [0.62, 0.80, 0.94], t);
+    sunCol = [1.0, 0.97, 0.90];
+    ambCol = [0.36, 0.42, 0.50];
+  } else if (elev >= -0.22) {
+    const t = clamp01((elev + 0.22) / 0.47);
+    skyTop = lerp3([0.05, 0.07, 0.16], [0.22, 0.28, 0.52], t);
+    skyBot = lerp3([0.28, 0.16, 0.24], [0.92, 0.50, 0.28], t);
+    sunCol = [1.0, 0.62, 0.32];
+    ambCol = [0.24, 0.20, 0.28];
+    fogAmt = 0.40;
+  } else {
+    skyTop = [0.02, 0.03, 0.07];
+    skyBot = [0.06, 0.09, 0.17];
+    sunCol = [0.35, 0.46, 0.70];
+    ambCol = [0.12, 0.15, 0.24];
+    fogAmt = 0.35;
+  }
+
+  const kind = env.kind || "cloudy";
+  if (kind === "cloudy") {
+    skyTop = lerp3(skyTop, [0.24, 0.28, 0.34], isNight ? 0.45 : 0.65);
+    skyBot = lerp3(skyBot, [0.42, 0.46, 0.52], isNight ? 0.45 : 0.65);
+    sunCol = lerp3(sunCol, [0.65, 0.68, 0.74], 0.55);
+    fogAmt = Math.max(fogAmt, 0.48);
+  } else if (kind === "fog") {
+    const fc = isNight ? [0.14, 0.17, 0.22] : [0.66, 0.71, 0.76];
+    skyTop = lerp3(skyTop, fc, 0.80);
+    skyBot = lerp3(skyBot, fc, 0.92);
+    fogAmt = 0.85;
+  } else if (kind === "rain" || kind === "storm") {
+    const rc = kind === "storm" ? [0.08, 0.10, 0.15] : [0.18, 0.23, 0.30];
+    skyTop = lerp3(skyTop, rc, isNight ? 0.60 : 0.78);
+    skyBot = lerp3(skyBot, [rc[0] + 0.12, rc[1] + 0.15, rc[2] + 0.20], 0.80);
+    sunCol = lerp3(sunCol, [0.45, 0.52, 0.62], 0.70);
+    fogAmt = 0.68;
+  } else if (kind === "snow") {
+    const sc = isNight ? [0.14, 0.18, 0.26] : [0.72, 0.78, 0.85];
+    skyTop = lerp3(skyTop, sc, 0.70);
+    skyBot = lerp3(skyBot, [sc[0] + 0.10, sc[1] + 0.10, sc[2] + 0.10], 0.82);
+    fogAmt = 0.72;
+  }
+
+  const lightsMode = env.lights || "auto";
+  const driving = lightsMode === "driving" ? true : lightsMode === "off" ? false : Boolean(env.driving);
+  const charging = lightsMode === "charging" ? true : lightsMode === "off" ? false : Boolean(env.charging);
+  const autoLightsOn = !charging && (isNight || isTwilight || kind === "fog" || kind === "storm" || kind === "rain" || driving);
+  const lightsOn = lightsMode === "on" || lightsMode === "driving" ? true : (lightsMode === "off" || lightsMode === "charging") ? false : autoLightsOn;
+  return { skyTop, skyBot, fogCol: skyBot, fogAmt, sunDir: [sunX, sunY, sunZ], sunCol, ambCol, lightsOn, charging, driving, kind };
 }
 
 function pushTri(out, a, b, c) {
@@ -421,6 +784,20 @@ function p3dRotateX(a) {
   const c = Math.cos(a), s = Math.sin(a);
   return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
 }
+function p3dTranslate(x, y, z) {
+  return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]);
+}
+function p3dAxisAngle(axis, a) {
+  const len = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+  const x = axis[0] / len, y = axis[1] / len, z = axis[2] / len;
+  const c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+  return new Float32Array([
+    t*x*x + c,   t*x*y + s*z, t*x*z - s*y, 0,
+    t*x*y - s*z, t*y*y + c,   t*y*z + s*x, 0,
+    t*x*z + s*y, t*y*z - s*x, t*z*z + c,   0,
+    0,           0,           0,           1,
+  ]);
+}
 function p3dLookAt(eye, center, up) {
   let zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
   let len = Math.hypot(zx, zy, zz) || 1;
@@ -505,6 +882,7 @@ function parseGlbMeshes(arrayBuffer) {
   const classifyMaterial = (matName) => {
     const n = matName.toLowerCase();
     if (n.includes("red_glass") || n.includes("taillight")) return "tail";
+    if (n.includes("glass_light")) return "head_glass";
     if (n.includes("glass")) return "glass";
     if (n.includes("tyre") || n.includes("rubber")) return "tire";
     if (n.includes("hub") || n.includes("disk") || n.includes("rim") || n.includes("alloy")) return "rim";
@@ -515,7 +893,7 @@ function parseGlbMeshes(arrayBuffer) {
   };
 
   const buckets = {
-    body: [], glass: [], tire: [], rim: [], tail: [], head: [], fixed: [],
+    body: [], glass: [], tire: [], rim: [], tail: [], head: [], head_glass: [], fixed: [],
   };
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   const ident = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
@@ -590,6 +968,33 @@ function parseGlbMeshes(arrayBuffer) {
       verts[i + 3] = arr[i + 3];
       verts[i + 4] = arr[i + 4];
       verts[i + 5] = arr[i + 5];
+    }
+    if (kind === "tire" || kind === "rim") {
+      // Split into 4 wheel quadrants so each wheel spins around its own axle
+      const quads = [[], [], [], []];
+      for (let i = 0; i < verts.length; i += 18) {
+        const mx = (verts[i] + verts[i + 6] + verts[i + 12]) / 3;
+        const mz = (verts[i + 2] + verts[i + 8] + verts[i + 14]) / 3;
+        const qi = (mx >= 0 ? 2 : 0) + (mz >= 0 ? 1 : 0);
+        for (let k = 0; k < 18; k++) quads[qi].push(verts[i + k]);
+      }
+      for (const q of quads) {
+        if (q.length === 0) continue;
+        let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+        let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+        for (let i = 0; i < q.length; i += 6) {
+          if (q[i] < x0) x0 = q[i]; if (q[i] > x1) x1 = q[i];
+          if (q[i+1] < y0) y0 = q[i+1]; if (q[i+1] > y1) y1 = q[i+1];
+          if (q[i+2] < z0) z0 = q[i+2]; if (q[i+2] > z1) z1 = q[i+2];
+        }
+        out.push({
+          verts: new Float32Array(q),
+          kind,
+          baseColor: null,
+          pivot: [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2],
+        });
+      }
+      continue;
     }
     out.push({
       verts,

@@ -541,73 +541,124 @@
         <div class="modal-head">
           <div>
             <div class="label">POLESTAR TELEMETRY</div>
-            <h3 id="polestar-modal-title">Polestar 2</h3>
+            <div style="display:flex;align-items:center;gap:8px">
+              <h3 id="polestar-modal-title">Polestar 2</h3>
+              <span id="polestar-modal-status-pill" class="ps-status-pill" style="display:none">Parked</span>
+            </div>
             <div id="polestar-modal-vin" class="muted" style="font-size:12px;margin-top:2px"></div>
           </div>
-          <span id="polestar-online-badge" class="fit-badge warn">● Demo</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button type="button" id="polestar-scene-btn" class="ps-scene-toggle" onclick="togglePolestarScenePane()" title="Diorama Scene Controls">✦ Scene</button>
+            <span id="polestar-online-badge" class="fit-badge warn">● Demo</span>
+          </div>
         </div>
 
-        <div id="polestar-telemetry-wrap" class="ps-telemetry-wrap" style="display:none">
-          <div class="bambu-metrics">
-            <div class="bambu-metric">
-              <div class="label">BATTERY</div>
-              <div id="ps-modal-soc" class="bambu-val">--%</div>
-              <div class="ps-soc-track"><div id="ps-modal-soc-bar" class="ps-soc-fill"></div></div>
-            </div>
-            <div class="bambu-metric">
-              <div class="label">RANGE</div>
-              <div id="ps-modal-range" class="bambu-val">-- km</div>
-            </div>
-            <div class="bambu-metric">
-              <div class="label">ODOMETER</div>
-              <div id="ps-modal-odo" class="bambu-val">-- km</div>
-            </div>
-          </div>
-
-          <div id="ps-modal-status-strip" class="ps-status-strip"></div>
-
-          <div id="ps-modal-map-card" class="ps-map-card" style="display:none">
-            <div class="ps-map-head">
-              <div style="min-width:0">
-                <div class="label">LOCATION</div>
-                <div id="ps-modal-address" style="font-size:13px;font-weight:600;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+        <div id="polestar-overview-pane" class="ps-telemetry-wrap">
+          <div id="polestar-telemetry-wrap" class="ps-telemetry-wrap" style="display:none">
+            <div class="bambu-metrics">
+              <div class="bambu-metric">
+                <div class="label">BATTERY</div>
+                <div id="ps-modal-soc" class="bambu-val">--%</div>
+                <div class="ps-soc-track"><div id="ps-modal-soc-bar" class="ps-soc-fill"></div></div>
               </div>
-              <button type="button" class="btn-secondary" style="padding:5px 10px;font-size:12px;white-space:nowrap" onclick="openPolestarMapModal()">Full Map ↗</button>
+              <div class="bambu-metric">
+                <div class="label">RANGE</div>
+                <div id="ps-modal-range" class="bambu-val">-- km</div>
+              </div>
+              <div class="bambu-metric">
+                <div class="label">ODOMETER</div>
+                <div id="ps-modal-odo" class="bambu-val">-- km</div>
+              </div>
             </div>
-            <iframe id="ps-modal-map-frame" class="ps-embed-map" title="Polestar Location Map" loading="lazy" referrerpolicy="no-referrer"></iframe>
-          </div>
-        </div>
 
-        <div id="polestar-modal-details" class="muted" style="font-size:12px"></div>
+            <div id="ps-modal-status-strip" class="ps-status-strip" style="display:none"></div>
 
-        <div class="bambu-connect-box" style="padding:10px 12px">
-          <div class="modal-head" style="margin-bottom:0">
-            <div>
-              <div class="label">AUTO-MORPH THRESHOLD</div>
-              <div class="muted" style="font-size:12px">Expand to charger map when battery is at or below <strong id="ps-modal-threshold-val">20%</strong></div>
+            <div id="ps-modal-map-card" class="ps-map-card" style="display:none">
+              <div class="ps-map-head">
+                <div style="min-width:0">
+                  <div class="label">LOCATION</div>
+                  <div id="ps-modal-address" style="font-size:13px;font-weight:600;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+                </div>
+                <button type="button" class="btn-secondary" style="padding:5px 10px;font-size:12px;white-space:nowrap" onclick="openPolestarMapModal()">Full Map ↗</button>
+              </div>
+              <iframe id="ps-modal-map-frame" class="ps-embed-map" title="Polestar Location Map" loading="lazy" referrerpolicy="no-referrer"></iframe>
             </div>
-            <input id="ps-modal-threshold" type="range" min="5" max="50" value="20" style="width:110px;accent-color:var(--accent);cursor:pointer" oninput="setPolestarThreshold(this.value)" />
+          </div>
+
+          <div id="polestar-modal-details" class="muted" style="font-size:12px"></div>
+
+          <div class="bambu-connect-box" style="padding:10px 12px">
+            <div class="modal-head" style="margin-bottom:0">
+              <div>
+                <div class="label">AUTO-MORPH THRESHOLD</div>
+                <div class="muted" style="font-size:12px">Expand to charger map when battery is at or below <strong id="ps-modal-threshold-val">20%</strong></div>
+              </div>
+              <input id="ps-modal-threshold" type="range" min="5" max="50" value="20" style="width:110px;accent-color:var(--accent);cursor:pointer" oninput="setPolestarThreshold(this.value)" />
+            </div>
+          </div>
+
+          <div id="polestar-cached-box" class="bambu-connect-box" style="display:none">
+            <div id="polestar-cached-msg" class="muted" style="font-size:12px">Cached OAuth session found.</div>
+            <div class="modal-head">
+              <button class="btn-secondary" onclick="disconnectPolestar()">Clear Session</button>
+              <button class="btn-success" onclick="refreshPolestar()">Retry with Cached Token</button>
+            </div>
+          </div>
+
+          <div id="polestar-connect-form" class="bambu-connect-box">
+            <div class="bambu-inputs polestar-inputs">
+              <input id="polestar-email" type="email" placeholder="Polestar ID Email" />
+              <input id="polestar-password" type="password" placeholder="Polestar ID Password" />
+              <input id="polestar-vin" type="text" placeholder="VIN (optional — auto-detects first car)" />
+            </div>
+            <div id="polestar-connect-msg" class="muted" style="font-size:12px">Sign in with your Polestar ID (or set MM_POLESTAR_EMAIL / MM_POLESTAR_PASSWORD).</div>
+            <div class="modal-head">
+              <button class="btn-secondary" onclick="closeModal('modal-polestar')">Close</button>
+              <button class="btn-success" onclick="connectPolestar()">Connect Polestar</button>
+            </div>
           </div>
         </div>
 
-        <div id="polestar-cached-box" class="bambu-connect-box" style="display:none">
-          <div id="polestar-cached-msg" class="muted" style="font-size:12px">Cached OAuth session found.</div>
-          <div class="modal-head">
-            <button class="btn-secondary" onclick="disconnectPolestar()">Clear Session</button>
-            <button class="btn-success" onclick="refreshPolestar()">Retry with Cached Token</button>
+        <div id="polestar-scene-pane" class="ps-scene-pane" style="display:none">
+          <div class="ps-scene-stage">
+            <canvas id="polestar-modal-scene-canvas" style="width:100%;height:100%;display:block"></canvas>
           </div>
-        </div>
-
-        <div id="polestar-connect-form" class="bambu-connect-box">
-          <div class="bambu-inputs polestar-inputs">
-            <input id="polestar-email" type="email" placeholder="Polestar ID Email" />
-            <input id="polestar-password" type="password" placeholder="Polestar ID Password" />
-            <input id="polestar-vin" type="text" placeholder="VIN (optional — auto-detects first car)" />
-          </div>
-          <div id="polestar-connect-msg" class="muted" style="font-size:12px">Sign in with your Polestar ID (or set MM_POLESTAR_EMAIL / MM_POLESTAR_PASSWORD).</div>
-          <div class="modal-head">
-            <button class="btn-secondary" onclick="closeModal('modal-polestar')">Close</button>
-            <button class="btn-success" onclick="connectPolestar()">Connect Polestar</button>
+          <div class="ps-scene-controls">
+            <div class="ps-scene-row">
+              <span class="ps-scene-label">Sky</span>
+              <div class="ps-scene-chips" id="ps-scene-sky-chips">
+                <button type="button" class="ps-scene-chip active" onclick="setPolestarSceneSky(this, null, 'Live')">Live</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneSky(this, 375, '06:15')">Dawn</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneSky(this, 780, '13:00')">Noon</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneSky(this, 1095, '18:15')">Golden</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneSky(this, 1350, '22:30')">Night</button>
+              </div>
+              <span id="ps-scene-time-val" class="ps-scene-time">Live</span>
+            </div>
+            <input id="ps-scene-time-slider" type="range" min="0" max="1439" value="785" style="width:100%;accent-color:var(--accent);cursor:pointer;height:4px" oninput="setPolestarSceneSlider(this.value)" />
+            <div class="ps-scene-row">
+              <span class="ps-scene-label">Weather</span>
+              <div class="ps-scene-chips" id="ps-scene-weather-chips">
+                <button type="button" class="ps-scene-chip active" onclick="setPolestarSceneWeather(this, null)">Live</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneWeather(this, 'clear')">Clear</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneWeather(this, 'cloudy')">Cloudy</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneWeather(this, 'fog')">Fog</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneWeather(this, 'rain')">Rain</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneWeather(this, 'snow')">Snow</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneWeather(this, 'storm')">Storm</button>
+              </div>
+            </div>
+            <div class="ps-scene-row">
+              <span class="ps-scene-label">Lights</span>
+              <div class="ps-scene-chips" id="ps-scene-light-chips">
+                <button type="button" class="ps-scene-chip active" onclick="setPolestarSceneLights(this, 'auto')">Auto</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'on')">On</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'charging')">Pulse</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'driving')">Drive</button>
+                <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'off')">Off</button>
+              </div>
+              <button type="button" class="ps-scene-chip" onclick="resetPolestarScene()" title="Reset to live weather">↺ Live</button>
+            </div>
           </div>
         </div>
 
@@ -791,7 +842,7 @@
     </div>
   </div>
 
-  <script src="/polestar_3d.js?v=27"></script>
+  <script src="/polestar_3d.js?v=35"></script>
   <script src="/stl_viewer.js?v=27"></script>
   <script src="/app.js?v=39"></script>
 </body>

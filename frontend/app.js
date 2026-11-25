@@ -173,6 +173,52 @@ function weatherIconSvg(kind, isDay = true) {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z"/></svg>`;
 }
 
+const polestarSceneOverride = {
+  minutes: null,
+  kind: null,
+  lights: "auto",
+};
+let polestarSceneOpen = false;
+let modalPolestar3dViewer = null;
+
+const polestarMotionState = {
+  odo: null,
+  lat: null,
+  lon: null,
+  lastMovedAt: 0,
+};
+
+function isPolestarDriving() {
+  const ps = liveData.polestar || {};
+  if (!ps.connected || ps.charging_status === "Charging") return false;
+  return polestarMotionState.lastMovedAt > 0 && (Date.now() - polestarMotionState.lastMovedAt) < 5 * 60 * 1000;
+}
+
+function currentPolestarEnv() {
+  const w = liveData.weather || {};
+  const ps = liveData.polestar || {};
+  return {
+    kind: polestarSceneOverride.kind || w.kind || "cloudy",
+    isDay: w.is_day !== false,
+    charging: Boolean(ps.connected && ps.charging_status === "Charging"),
+    driving: isPolestarDriving(),
+    minutes: polestarSceneOverride.minutes,
+    lights: polestarSceneOverride.lights,
+  };
+}
+
+function syncPolestar3DEnvironment() {
+  const env = currentPolestarEnv();
+  document.querySelectorAll(".widget-tile").forEach((tile) => {
+    if (tile._polestar3d && typeof tile._polestar3d.setEnvironment === "function") {
+      tile._polestar3d.setEnvironment(env);
+    }
+  });
+  if (modalPolestar3dViewer && typeof modalPolestar3dViewer.setEnvironment === "function") {
+    modalPolestar3dViewer.setEnvironment(env);
+  }
+}
+
 async function loadWeather() {
   try {
     const saved = getSavedLocation();
@@ -193,6 +239,7 @@ async function loadWeather() {
     if (hi) hi.innerHTML = weatherIconSvg(liveData.weather.kind, liveData.weather.is_day !== false);
     syncLocationLabels();
     refreshWidgetsOfType("weather");
+    syncPolestar3DEnvironment();
     const weatherModal = document.getElementById("modal-weather");
     if (weatherModal && weatherModal.classList.contains("open")) {
       renderWeatherModal();
@@ -534,8 +581,28 @@ setInterval(() => {
 
 let lastPolestarSig = "";
 function applyPolestarStatus(next) {
+  if (next && next.connected) {
+    if (next.charging_status === "Charging") {
+      polestarMotionState.lastMovedAt = 0;
+    } else {
+      const odoMoved = polestarMotionState.odo != null && next.odometer_km != null && next.odometer_km > polestarMotionState.odo;
+      const gpsMoved = polestarMotionState.lat != null && next.latitude != null && next.longitude != null &&
+        (Math.abs(next.latitude - polestarMotionState.lat) > 0.00025 || Math.abs(next.longitude - polestarMotionState.lon) > 0.00025);
+      if (odoMoved || gpsMoved) {
+        polestarMotionState.lastMovedAt = Date.now();
+      }
+    }
+    if (next.odometer_km != null) polestarMotionState.odo = next.odometer_km;
+    if (next.latitude != null && next.longitude != null) {
+      polestarMotionState.lat = next.latitude;
+      polestarMotionState.lon = next.longitude;
+    }
+  } else {
+    polestarMotionState.lastMovedAt = 0;
+  }
   liveData.polestar = next;
   renderPolestarModal();
+  syncPolestar3DEnvironment();
   const sig = JSON.stringify([
     next.connected,
     next.model,
@@ -2376,7 +2443,7 @@ function populateWidgetContent(tile, w) {
     const canvas = tile.querySelector(".polestar-3d-canvas");
     if (canvas && window.Polestar3DViewer) {
       if (tile._polestar3d) tile._polestar3d.destroy();
-      tile._polestar3d = new window.Polestar3DViewer(canvas, liveData.polestarColor);
+      tile._polestar3d = new window.Polestar3DViewer(canvas, liveData.polestarColor, currentPolestarEnv());
     }
   } else if (w.type === "spotify") {
     const sp = liveData.spotify;
@@ -3713,15 +3780,27 @@ function renderPolestarModal() {
     if (rangeEl) rangeEl.textContent = ps.range_km != null ? `${ps.range_km} km` : "-- km";
     if (odoEl) odoEl.textContent = ps.odometer_km != null ? `${ps.odometer_km.toLocaleString()} km` : "-- km";
 
+    const statusPill = document.getElementById("polestar-modal-status-pill");
+    const charging = (ps.charging_status || "").toLowerCase().includes("charging") && !(ps.charging_status || "").toLowerCase().includes("not");
+    if (statusPill) {
+      statusPill.style.display = "inline-block";
+      statusPill.className = `ps-status-pill${charging ? " charging" : ""}`;
+      statusPill.textContent = charging ? "⚡ Charging" : (ps.charging_status || "Parked");
+    }
+
     if (stripEl) {
-      const charging = (ps.charging_status || "").toLowerCase().includes("charging") && !(ps.charging_status || "").toLowerCase().includes("not");
-      stripEl.className = `ps-status-strip${charging ? " charging" : ""}`;
-      const powerText = ps.charging_power_kw ? ` · ${ps.charging_power_kw} kW` : "";
-      const etaText = ps.charging_mins ? `Est. full in ${ps.charging_mins}m` : "";
-      stripEl.innerHTML = `
-        <span>${charging ? "⚡" : "•"} ${escapeHtml(ps.charging_status || "Idle")}${escapeHtml(powerText)}</span>
-        <span class="muted" style="font-size:12px">${escapeHtml(etaText)}</span>
-      `;
+      if (charging) {
+        const powerText = ps.charging_power_kw ? ` · ${ps.charging_power_kw} kW` : "";
+        const etaText = ps.charging_mins ? `Est. full in ${ps.charging_mins}m` : "";
+        stripEl.style.display = "flex";
+        stripEl.className = "ps-status-strip charging";
+        stripEl.innerHTML = `
+          <span>⚡ ${escapeHtml(ps.charging_status || "Charging")}${escapeHtml(powerText)}</span>
+          <span class="muted" style="font-size:12px">${escapeHtml(etaText)}</span>
+        `;
+      } else {
+        stripEl.style.display = "none";
+      }
     }
 
     if (mapCard && ps.latitude != null && ps.longitude != null) {
@@ -3746,6 +3825,8 @@ function renderPolestarModal() {
     form.style.display = "none";
     actions.style.display = "flex";
   } else {
+    const statusPill = document.getElementById("polestar-modal-status-pill");
+    if (statusPill) statusPill.style.display = "none";
     badge.className = "fit-badge warn";
     badge.textContent = ps && ps.configured ? "● Token Cached" : "● Demo";
     if (title) title.textContent = "Polestar 2";
@@ -3770,8 +3851,93 @@ function renderPolestarModal() {
 }
 
 function openPolestarModal() {
+  polestarSceneOpen = false;
+  syncPolestarScenePaneVisibility();
   renderPolestarModal();
   openModal("modal-polestar");
+}
+
+function syncPolestarScenePaneVisibility() {
+  const overview = document.getElementById("polestar-overview-pane");
+  const scene = document.getElementById("polestar-scene-pane");
+  const btn = document.getElementById("polestar-scene-btn");
+  if (overview) overview.style.display = polestarSceneOpen ? "none" : "flex";
+  if (scene) scene.style.display = polestarSceneOpen ? "flex" : "none";
+  if (btn) {
+    btn.textContent = polestarSceneOpen ? "← Back" : "✦ Scene";
+    btn.classList.toggle("active", polestarSceneOpen);
+  }
+  if (polestarSceneOpen) {
+    const canvas = document.getElementById("polestar-modal-scene-canvas");
+    if (canvas && window.Polestar3DViewer) {
+      if (modalPolestar3dViewer) modalPolestar3dViewer.destroy();
+      modalPolestar3dViewer = new window.Polestar3DViewer(canvas, liveData.polestarColor, currentPolestarEnv());
+    }
+  } else if (modalPolestar3dViewer) {
+    modalPolestar3dViewer.destroy();
+    modalPolestar3dViewer = null;
+  }
+}
+
+function togglePolestarScenePane() {
+  polestarSceneOpen = !polestarSceneOpen;
+  syncPolestarScenePaneVisibility();
+}
+
+function _activateSceneChip(btn) {
+  if (!btn || !btn.parentElement) return;
+  btn.parentElement.querySelectorAll(".ps-scene-chip").forEach((b) => b.classList.remove("active"));
+  btn.classList.add("active");
+}
+
+function setPolestarSceneSky(btn, minutes, label) {
+  _activateSceneChip(btn);
+  polestarSceneOverride.minutes = minutes;
+  const valEl = document.getElementById("ps-scene-time-val");
+  if (valEl) valEl.textContent = label || "Live";
+  const slider = document.getElementById("ps-scene-time-slider");
+  if (slider) slider.value = String(minutes == null ? 785 : minutes);
+  syncPolestar3DEnvironment();
+}
+
+function setPolestarSceneSlider(val) {
+  const mins = Number(val);
+  polestarSceneOverride.minutes = mins;
+  const hh = String(Math.floor(mins / 60)).padStart(2, "0");
+  const mm = String(mins % 60).padStart(2, "0");
+  const valEl = document.getElementById("ps-scene-time-val");
+  if (valEl) valEl.textContent = `${hh}:${mm}`;
+  const chips = document.getElementById("ps-scene-sky-chips");
+  if (chips) chips.querySelectorAll(".ps-scene-chip").forEach((b) => b.classList.remove("active"));
+  syncPolestar3DEnvironment();
+}
+
+function setPolestarSceneWeather(btn, kind) {
+  _activateSceneChip(btn);
+  polestarSceneOverride.kind = kind;
+  syncPolestar3DEnvironment();
+}
+
+function setPolestarSceneLights(btn, mode) {
+  _activateSceneChip(btn);
+  polestarSceneOverride.lights = mode || "auto";
+  syncPolestar3DEnvironment();
+}
+
+function resetPolestarScene() {
+  polestarSceneOverride.minutes = null;
+  polestarSceneOverride.kind = null;
+  polestarSceneOverride.lights = "auto";
+  ["ps-scene-sky-chips", "ps-scene-weather-chips", "ps-scene-light-chips"].forEach((id) => {
+    const row = document.getElementById(id);
+    if (!row) return;
+    row.querySelectorAll(".ps-scene-chip").forEach((b, idx) => b.classList.toggle("active", idx === 0));
+  });
+  const valEl = document.getElementById("ps-scene-time-val");
+  if (valEl) valEl.textContent = "Live";
+  const slider = document.getElementById("ps-scene-time-slider");
+  if (slider) slider.value = "785";
+  syncPolestar3DEnvironment();
 }
 
 function openPolestarMapModal() {

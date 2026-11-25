@@ -19,8 +19,11 @@ approve the layout, hierarchy, and interactions first.
    - Write a self-contained `.html` file in the conversation's artifact directory
      using `write_file` with `ArtifactMetadata` (`UserFacing: true`,
      `RequestFeedback: false`).
-   - Follow the `generative_ui` skill guidelines (Tailwind CDN, semantic theme
-     variables, clean interactive states for buttons/tabs/forms).
+   - Follow the `generative_ui` skill guidelines:
+     - **CRITICAL (CSP)**: All external CDNs (including `https://cdn.tailwindcss.com`) are **blocked by CSP** in the artifact viewer. Always use the allowlisted gstatic Tailwind script instead:
+       `<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>`
+     - Use the host-injected semantic theme variables (`--background`, `--card`, `--border`, `--card-border`, `--foreground`, `--muted-foreground`, `--primary`, `--accent`) and **never** declare local `:root` color overrides or `100vh` / `h-screen` on top-level containers.
+     - Give `<canvas>` / interactive stage containers explicit CSS height/min-height so they never collapse to `0px`.
    - Keep the mockup faithful to the target layout, information hierarchy, and
      widget states—not just generic placeholder text.
    - **Always accommodate different grid sizes**: When mocking up dashboard
