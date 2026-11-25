@@ -88,6 +88,8 @@ let liveData = {
   bambu: null,
   spotify: null,
   commute: [],
+  calendar: { configured: false, ok: false, events: [], error: "" },
+  flights: [],
   network: null,
   printQueueMsg: "Idle",
 };
@@ -1015,6 +1017,598 @@ function removeCommuteDestination(idx) {
   loadCommute(false);
 }
 
+// --- Calendar (.ics Sync) & Pinned Flight Tracker ---
+function getCalendarIcsUrls() {
+  const raw = localStorage.getItem("mm_calendar_ics_urls") || "";
+  return raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function saveCalendarIcsUrls() {
+  const el = document.getElementById("calendar-ics-input");
+  const raw = el ? el.value : "";
+  localStorage.setItem("mm_calendar_ics_urls", raw.trim());
+  loadCalendar(true);
+  if (typeof showToast === "function") {
+    showToast("Calendar feed saved", "success");
+  }
+}
+
+function syncCalendarNow() {
+  const el = document.getElementById("calendar-ics-input");
+  if (el) {
+    localStorage.setItem("mm_calendar_ics_urls", el.value.trim());
+  }
+  const statusEl = document.getElementById("calendar-feed-status");
+  if (statusEl) statusEl.textContent = "Syncing...";
+  loadCalendar(true);
+}
+
+function refreshCalendarAndFlights() {
+  loadCalendar(true);
+  loadFlights(true);
+}
+
+async function loadCalendar(forceRefresh = false) {
+  const urls = getCalendarIcsUrls();
+  if (!urls.length) {
+    liveData.calendar = { configured: false, ok: false, events: [], error: "" };
+    refreshWidgetsOfType("calendar");
+    renderCalendarModal();
+    return;
+  }
+  try {
+    const res = await fetch("/api/calendar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ urls, force: forceRefresh }),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    liveData.calendar = {
+      configured: true,
+      ok: Boolean(data.ok),
+      events: Array.isArray(data.events) ? data.events : [],
+      error: data.error || "",
+    };
+  } catch (e) {
+    liveData.calendar = {
+      configured: true,
+      ok: false,
+      events: liveData.calendar.events || [],
+      error: `Sync failed (${e && e.message ? e.message : "network error"})`,
+    };
+  }
+  refreshWidgetsOfType("calendar");
+  renderCalendarModal();
+}
+
+function normalizeCalendarEvent(ev) {
+  let date = ev.date;
+  let time = ev.start_time;
+  let dur = "";
+  if (!ev.all_day && ev.is_utc && ev.start_utc_ms != null) {
+    const start = new Date(ev.start_utc_ms);
+    const y = start.getFullYear();
+    const m = String(start.getMonth() + 1).padStart(2, "0");
+    const d = String(start.getDate()).padStart(2, "0");
+    date = `${y}-${m}-${d}`;
+    time = `${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`;
+    if (ev.end_utc_ms != null && ev.end_utc_ms > ev.start_utc_ms) {
+      const mins = Math.round((ev.end_utc_ms - ev.start_utc_ms) / 60000);
+      dur = mins >= 60 ? `${Math.round(mins / 60)}h` : `${mins}m`;
+    }
+  }
+  return {
+    title: ev.title || "Untitled Event",
+    date,
+    time: ev.all_day ? "All day" : time,
+    allDay: Boolean(ev.all_day),
+    dur,
+    location: ev.location || "",
+  };
+}
+
+function getCalendarEventsForDay(offsetDays = 0) {
+  const targetIso = localDateIso(offsetDays);
+  const events = (liveData.calendar && liveData.calendar.events) || [];
+  return events
+    .map(normalizeCalendarEvent)
+    .filter((ev) => ev.date === targetIso)
+    .sort((a, b) => {
+      if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+      return a.time.localeCompare(b.time);
+    });
+}
+
+let calViewYear = new Date().getFullYear();
+let calViewMonth = new Date().getMonth();
+let calSelectedIso = localDateIso(0);
+
+function shiftCalendarMonth(delta) {
+  const d = new Date(calViewYear, calViewMonth + delta, 1);
+  calViewYear = d.getFullYear();
+  calViewMonth = d.getMonth();
+  renderCalendarModal();
+}
+
+function jumpCalendarToday() {
+  const now = new Date();
+  calViewYear = now.getFullYear();
+  calViewMonth = now.getMonth();
+  calSelectedIso = localDateIso(0);
+  renderCalendarModal();
+}
+
+function selectCalendarDay(iso) {
+  calSelectedIso = iso;
+  const parts = iso.split("-").map(Number);
+  if (parts.length === 3) {
+    calViewYear = parts[0];
+    calViewMonth = parts[1] - 1;
+  }
+  renderCalendarModal();
+}
+
+function getCalendarEventsByDate() {
+  const events = (liveData.calendar && liveData.calendar.events) || [];
+  const map = new Map();
+  for (const raw of events) {
+    const ev = normalizeCalendarEvent(raw);
+    if (!map.has(ev.date)) map.set(ev.date, []);
+    map.get(ev.date).push(ev);
+  }
+  for (const list of map.values()) {
+    list.sort((a, b) => {
+      if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+      return a.time.localeCompare(b.time);
+    });
+  }
+  return map;
+}
+
+function setCalendarModalTab(tab) {
+  document.querySelectorAll("#modal-calendar .cal-tab-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.calTab === tab);
+  });
+  ["schedule", "flights", "feeds"].forEach((t) => {
+    const panel = document.getElementById(`cal-tab-${t}`);
+    if (panel) panel.style.display = t === tab ? "flex" : "none";
+  });
+}
+
+function getTrackedFlights() {
+  try {
+    const raw = localStorage.getItem("mm_tracked_flights");
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveTrackedFlights(list) {
+  localStorage.setItem("mm_tracked_flights", JSON.stringify(list));
+}
+
+function localDateIso(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function flightDayDelta(dateStr) {
+  if (!dateStr) return 999;
+  const parts = String(dateStr).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return 999;
+  const target = new Date(parts[0], parts[1] - 1, parts[2]);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+function formatFlightDayBadge(dateStr, short = false) {
+  const diff = flightDayDelta(dateStr);
+  if (diff === 0) return "TODAY";
+  if (diff === 1) return short ? "TMRW" : "TOMORROW";
+  if (diff < 0) return short ? "PAST" : `${Math.abs(diff)}D AGO`;
+  if (short) return `IN ${diff}D`;
+  const parts = String(dateStr).split("-").map(Number);
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  const dayLabel = d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }).toUpperCase();
+  return `${dayLabel} · IN ${diff}D`;
+}
+
+let flightLoadSeq = 0;
+let flightPollTimer = null;
+
+async function loadFlights(forceRefresh = false) {
+  const seq = ++flightLoadSeq;
+  if (flightPollTimer) {
+    clearTimeout(flightPollTimer);
+    flightPollTimer = null;
+  }
+
+  const list = getTrackedFlights().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  if (!list.length) {
+    liveData.flights = [];
+    refreshWidgetsOfType("calendar");
+    renderCalendarModal();
+    return;
+  }
+
+  const existing = Array.isArray(liveData.flights) ? liveData.flights : [];
+  const prevById = new Map(existing.map((f) => [f.id || `${f.flight}_${f.date}`, f.status]));
+
+  liveData.flights = list.map((item) => ({
+    ...item,
+    status: prevById.get(item.id || `${item.flight}_${item.date}`) || null,
+  }));
+  refreshWidgetsOfType("calendar");
+  renderCalendarModal();
+
+  const updated = await Promise.all(
+    list.map(async (item) => {
+      const key = item.id || `${item.flight}_${item.date}`;
+      const prevStatus = prevById.get(key);
+      try {
+        const res = await fetch(
+          `/api/flights/status?flight=${encodeURIComponent(item.flight)}&date=${encodeURIComponent(item.date)}${forceRefresh ? "&force=true" : ""}`
+        );
+        const status = await res.json();
+        if (!status.ok && prevStatus && prevStatus.ok) {
+          return { ...item, status: prevStatus };
+        }
+        return { ...item, status };
+      } catch (e) {
+        return { ...item, status: prevStatus || null };
+      }
+    })
+  );
+
+  if (seq !== flightLoadSeq) return;
+  liveData.flights = updated;
+  evaluateCalendarMorph();
+  refreshWidgetsOfType("calendar");
+  renderCalendarModal();
+
+  // Adaptive polling: 5m on day-of, 15m 1 day before, 2h when 2+ days out
+  const minDiff = updated.reduce((min, f) => {
+    const d = flightDayDelta(f.date);
+    return d >= 0 ? Math.min(min, d) : min;
+  }, 999);
+  if (minDiff < 999) {
+    const intervalMs = minDiff === 0 ? 300000 : minDiff === 1 ? 900000 : 7200000;
+    flightPollTimer = setTimeout(() => loadFlights(false), intervalMs);
+  }
+}
+
+function getPinnedFlight() {
+  const list = Array.isArray(liveData.flights) && liveData.flights.length
+    ? liveData.flights
+    : getTrackedFlights();
+  const upcoming = list
+    .filter((f) => flightDayDelta(f.date) >= 0)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return upcoming[0] || null;
+}
+
+function openCalendarModal() {
+  const dateInput = document.getElementById("flight-date-input");
+  if (dateInput && !dateInput.value) {
+    dateInput.value = localDateIso(0);
+  }
+  const icsInput = document.getElementById("calendar-ics-input");
+  if (icsInput && document.activeElement !== icsInput) {
+    icsInput.value = localStorage.getItem("mm_calendar_ics_urls") || "";
+  }
+  const now = new Date();
+  calViewYear = now.getFullYear();
+  calViewMonth = now.getMonth();
+  calSelectedIso = localDateIso(0);
+  setCalendarModalTab("schedule");
+  renderCalendarModal();
+  openModal("modal-calendar");
+}
+
+function addTrackedFlight() {
+  const titleEl = document.getElementById("flight-title-input");
+  const codeEl = document.getElementById("flight-code-input");
+  const dateEl = document.getElementById("flight-date-input");
+  const rawCode = (codeEl ? codeEl.value : "").trim().toUpperCase().replace(/\s+/g, "");
+  const dateVal = (dateEl ? dateEl.value : "") || localDateIso(0);
+  if (!rawCode) {
+    if (typeof showToast === "function") showToast("Enter a flight number (e.g. KL1253)", "error");
+    return;
+  }
+  const title = (titleEl ? titleEl.value : "").trim();
+  const list = getTrackedFlights();
+  list.push({
+    id: `${rawCode}_${dateVal}_${Date.now()}`,
+    title,
+    flight: rawCode,
+    date: dateVal,
+  });
+  saveTrackedFlights(list);
+  if (titleEl) titleEl.value = "";
+  if (codeEl) codeEl.value = "";
+  loadFlights(true);
+}
+
+function renameTrackedFlight(idx, nextTitle) {
+  const list = getTrackedFlights();
+  if (!list[idx]) return;
+  list[idx].title = (nextTitle || "").trim();
+  saveTrackedFlights(list);
+  if (liveData.flights[idx]) liveData.flights[idx].title = list[idx].title;
+  refreshWidgetsOfType("calendar");
+}
+
+function removeTrackedFlight(idx) {
+  const list = getTrackedFlights();
+  if (idx < 0 || idx >= list.length) return;
+  list.splice(idx, 1);
+  saveTrackedFlights(list);
+  if (Array.isArray(liveData.flights) && idx < liveData.flights.length) {
+    liveData.flights.splice(idx, 1);
+  }
+  evaluateCalendarMorph();
+  refreshWidgetsOfType("calendar");
+  renderCalendarModal();
+  loadFlights(false);
+}
+
+function describeFlightState(f) {
+  const st = f.status;
+  const diff = flightDayDelta(f.date);
+  const isToday = diff === 0;
+  const ok = st && st.ok;
+  const isWarn = ok && (st.delay_min > 0 || st.status_color === "yellow");
+  const isDanger = ok && (st.canceled || st.status_color === "red");
+
+  const route = ok && st.dep_iata && st.arr_iata ? `${st.dep_iata}→${st.arr_iata}` : "";
+  const isArrivalAms = ok && st.arr_iata === "AMS";
+  const timeVal = ok
+    ? (isArrivalAms ? (st.arr_est_time || st.arr_sched_time) : (st.dep_est_time || st.dep_sched_time))
+    : "";
+  const gateOrBelt = ok
+    ? (st.arr_baggage ? `Belt ${st.arr_baggage}` : st.dep_gate ? `Gate ${st.dep_gate}` : st.dep_terminal ? `T${st.dep_terminal}` : "")
+    : "";
+
+  let pillClass = isToday ? "ok" : "future";
+  if (isWarn) pillClass = "warn";
+  if (isDanger) pillClass = "danger";
+
+  let statusLabel = formatFlightDayBadge(f.date, false);
+  if (isToday && ok) {
+    if (st.canceled) statusLabel = "TODAY · CANCELED";
+    else if (st.landed) statusLabel = `TODAY · LANDED${st.arr_baggage ? ` · BELT ${st.arr_baggage}` : ""}`;
+    else if (st.delay_min > 0) statusLabel = `TODAY · DELAYED +${st.delay_min}M`;
+    else if (st.dep_gate) statusLabel = `TODAY · ${st.status_desc || "ON TIME"} · ${st.dep_gate}`;
+    else statusLabel = `TODAY · ${st.status_desc || st.status_text || "ON TIME"}`;
+  }
+
+  let shortPill = formatFlightDayBadge(f.date, true);
+  if (isToday && ok) {
+    if (st.canceled) shortPill = "CANCELED";
+    else if (st.delay_min > 0) shortPill = `+${st.delay_min}M`;
+    else if (st.arr_baggage) shortPill = `BELT ${st.arr_baggage}`;
+    else if (st.dep_gate) shortPill = st.dep_gate;
+    else shortPill = "TODAY";
+  }
+
+  return {
+    isToday,
+    isWarn,
+    isDanger,
+    ok,
+    route,
+    timeVal,
+    gateOrBelt,
+    pillClass,
+    statusLabel,
+    shortPill,
+    headline: f.title ? `${f.title} · ${f.flight}` : (route ? `${f.flight} · ${route}` : f.flight),
+    detail: [route, gateOrBelt, ok && st.status_desc && !isToday ? st.status_desc : ""].filter(Boolean).join(" · ") || "Waiting for schedule",
+  };
+}
+
+function renderFlightAccent(f, compact = false) {
+  if (!f) return "";
+  const info = describeFlightState(f);
+  const st = f.status || {};
+  const tone = !info.isToday
+    ? "future"
+    : info.isDanger
+      ? "danger"
+      : info.isWarn
+        ? "warn"
+        : "";
+  const dayLabel = formatFlightDayBadge(f.date, compact);
+  const route = info.ok && st.dep_iata && st.arr_iata ? `${st.dep_iata} → ${st.arr_iata}` : "";
+  const titleText = f.title || route || f.flight;
+
+  if (compact) {
+    return `
+      <div class="cal-flight-accent ${tone}" style="padding:5px 8px">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:9px;font-weight:800;letter-spacing:0.05em;text-transform:uppercase;color:${info.isToday ? "var(--accent)" : "var(--muted)"}">${escapeHtml(dayLabel)} · ${escapeHtml(f.flight)}</div>
+          <div style="font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(titleText)}</div>
+        </div>
+        <span style="font-size:12px;font-weight:700;flex-shrink:0">${escapeHtml(info.timeVal || "--:--")}</span>
+      </div>
+    `;
+  }
+
+  const subParts = [route, info.gateOrBelt, info.ok && st.dep_terminal ? `T${st.dep_terminal}` : ""].filter(Boolean);
+  return `
+    <div class="cal-flight-accent ${tone}">
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:6px">
+          <span style="font-size:9.5px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:${info.isToday ? "var(--accent)" : "var(--muted)"}">${escapeHtml(dayLabel)}</span>
+          <span class="muted" style="font-size:10px">· ${escapeHtml(f.flight)}</span>
+        </div>
+        <div style="font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(titleText)}${f.title && route ? ` · ${escapeHtml(route)}` : ""}</div>
+      </div>
+      <div style="text-align:right;flex-shrink:0">
+        <div style="font-size:14px;font-weight:700;line-height:1.05">${escapeHtml(info.timeVal || "--:--")}</div>
+        ${subParts.length ? `<div class="muted" style="font-size:10px;margin-top:2px">${escapeHtml(info.gateOrBelt || subParts[subParts.length - 1])}</div>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+function renderAgendaRows(events, maxRows, compact = false, emptyText = "No events") {
+  if (!events.length) {
+    return `<div class="muted" style="font-size:11px;padding:2px 0">${escapeHtml(emptyText)}</div>`;
+  }
+  const dots = ["#60a5fa", "#34d399", "#fbbf24", "#a78bfa"];
+  return events
+    .slice(0, maxRows)
+    .map(
+      (ev, i) => `
+      <div class="cal-widget-row" style="${compact ? "padding:2px 0;font-size:11px" : ""}">
+        <span class="cal-agenda-dot" style="background:${dots[i % dots.length]}"></span>
+        <span class="cal-widget-time">${escapeHtml(ev.time)}</span>
+        <span class="cal-widget-title">${escapeHtml(ev.title)}</span>
+        ${compact || !ev.dur ? "" : `<span class="muted" style="font-size:11px;flex-shrink:0">${escapeHtml(ev.dur)}</span>`}
+      </div>
+    `
+    )
+    .join("");
+}
+
+function renderCalendarModal() {
+  const cal = liveData.calendar || {};
+  const feedStatusEl = document.getElementById("calendar-feed-status");
+  if (feedStatusEl) {
+    feedStatusEl.textContent = cal.configured
+      ? (cal.ok ? "● Synced" : `● ${cal.error || "Sync error"}`)
+      : "";
+  }
+
+  const monthTitleEl = document.getElementById("cal-month-title");
+  const gridEl = document.getElementById("cal-month-grid");
+  const dayLabelEl = document.getElementById("cal-selected-day-label");
+  const pinnedEl = document.getElementById("modal-pinned-flight");
+  const agendaEl = document.getElementById("cal-selected-day-agenda");
+
+  const todayIso = localDateIso(0);
+  const eventsByDate = getCalendarEventsByDate();
+  const flights = Array.isArray(liveData.flights) && liveData.flights.length
+    ? liveData.flights
+    : getTrackedFlights();
+  const flightsByDate = new Map();
+  for (const f of flights) {
+    if (!flightsByDate.has(f.date)) flightsByDate.set(f.date, []);
+    flightsByDate.get(f.date).push(f);
+  }
+
+  if (monthTitleEl) {
+    monthTitleEl.textContent = new Date(calViewYear, calViewMonth, 1).toLocaleDateString("en-US", {
+      month: "long",
+      year: "numeric",
+    });
+  }
+
+  if (gridEl) {
+    const first = new Date(calViewYear, calViewMonth, 1);
+    const startOffset = (first.getDay() + 6) % 7;
+    const cursor = new Date(calViewYear, calViewMonth, 1 - startOffset);
+    const dotColors = ["#60a5fa", "#34d399", "#fbbf24"];
+    let html = "";
+    for (let i = 0; i < 42; i++) {
+      const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(cursor.getDate()).padStart(2, "0")}`;
+      const inMonth = cursor.getMonth() === calViewMonth;
+      const dayEvs = eventsByDate.get(iso) || [];
+      const dayFlights = flightsByDate.get(iso) || [];
+      const cls = [
+        "cal-day-cell",
+        inMonth ? "" : "muted",
+        iso === todayIso ? "today" : "",
+        iso === calSelectedIso ? "selected" : "",
+      ].filter(Boolean).join(" ");
+      const dots = [
+        ...dayFlights.slice(0, 1).map(() => `<span class="cal-dot" style="background:var(--accent)"></span>`),
+        ...dayEvs.slice(0, dayFlights.length ? 2 : 3).map((_, idx) => `<span class="cal-dot" style="background:${dotColors[idx % dotColors.length]}"></span>`),
+      ].join("");
+      html += `<button class="${cls}" onclick="selectCalendarDay('${iso}')"><span>${cursor.getDate()}</span><span class="cal-dot-row">${dots}</span></button>`;
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    gridEl.innerHTML = html;
+  }
+
+  if (dayLabelEl) {
+    const parts = calSelectedIso.split("-").map(Number);
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    dayLabelEl.textContent = calSelectedIso === todayIso
+      ? `Today · ${d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" })}`
+      : d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  }
+
+  if (pinnedEl) {
+    const dayFlights = flightsByDate.get(calSelectedIso) || [];
+    const flightToShow = dayFlights[0] || (calSelectedIso === todayIso ? getPinnedFlight() : null);
+    pinnedEl.innerHTML = renderFlightAccent(flightToShow, false);
+  }
+
+  if (agendaEl) {
+    if (!cal.configured) {
+      agendaEl.innerHTML = `<div class="muted" style="font-size:12px">No .ics feed configured. Add one in Feeds.</div>`;
+    } else if (!cal.ok && cal.error) {
+      agendaEl.innerHTML = `<div class="muted" style="font-size:12px">${escapeHtml(cal.error)}</div>`;
+    } else {
+      agendaEl.innerHTML = renderAgendaRows(eventsByDate.get(calSelectedIso) || [], 30, false, "Nothing scheduled");
+    }
+  }
+
+  const listEl = document.getElementById("flight-saved-list");
+  if (!listEl) return;
+  const items = Array.isArray(liveData.flights) && liveData.flights.length
+    ? liveData.flights
+    : getTrackedFlights();
+  if (!items.length) {
+    listEl.innerHTML = `<div class="muted" style="font-size:12px">No flights tracked. Add a flight number above to pin it on top of your Calendar.</div>`;
+    return;
+  }
+  listEl.innerHTML = items
+    .map((f, idx) => {
+      const info = describeFlightState(f);
+      const st = f.status;
+      const meta = info.ok
+        ? `${f.flight} · ${st.dep_iata} → ${st.arr_iata} · ${f.date} · ${info.timeVal || "--:--"}${info.gateOrBelt ? ` · ${info.gateOrBelt}` : ""} · ${st.status_desc || st.status_text}`
+        : `${f.flight} · ${f.date} · ${info.isToday ? "Checking FlightStats..." : formatFlightDayBadge(f.date, false)}`;
+      return `
+        <div class="commute-dest-card">
+          <div class="commute-dest-left">
+            <input
+              class="commute-name-input"
+              type="text"
+              value="${escapeHtml(f.title || "")}"
+              placeholder="${escapeHtml(f.flight)} (tap to add title)"
+              aria-label="Flight title"
+              onchange="renameTrackedFlight(${idx}, this.value)"
+            />
+            <div class="commute-dest-meta">
+              <span>${escapeHtml(meta)}</span>
+            </div>
+          </div>
+          <div class="commute-dest-right">
+            <span class="cal-flight-pill ${info.pillClass}">${escapeHtml(info.shortPill)}</span>
+            <button class="commute-remove-btn" title="Remove" aria-label="Remove flight" onclick="removeTrackedFlight(${idx})">✕</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
 // --- Network Speed & Latency ---
 function formatRelativeUnix(unixSec) {
   if (!unixSec) return "Not tested yet";
@@ -1420,6 +2014,31 @@ function buildAnchoredMorphedLayout(base, targetWidget, targetCs, targetRs) {
   return morphed;
 }
 
+let lastCalendarMorphKey = "none";
+
+function getCalendarMorphTarget(baseWidget) {
+  if (!baseWidget) return null;
+  const f = getPinnedFlight();
+  const diff = f ? flightDayDelta(f.date) : 999;
+  if (diff < 0 || diff > 5) return null;
+  const isPort = orientationMode === "portrait";
+  const targetCs = isPort ? 4 : Math.max(baseWidget.cs, diff === 0 ? 3 : 2);
+  const targetRs = Math.max(baseWidget.rs, 2);
+  if (targetCs <= baseWidget.cs && targetRs <= baseWidget.rs) return null;
+  return { cs: targetCs, rs: targetRs, key: diff === 0 ? "today" : "future" };
+}
+
+function evaluateCalendarMorph() {
+  if (editMode) return;
+  const calWidget = currentWidgets().find((w) => w.type === "calendar");
+  const target = getCalendarMorphTarget(calWidget);
+  const nextKey = target ? `${target.key}:${target.cs}x${target.rs}` : "none";
+  if (nextKey !== lastCalendarMorphKey) {
+    lastCalendarMorphKey = nextKey;
+    morphGridWithFlip();
+  }
+}
+
 function displayedWidgets() {
   const base = currentWidgets();
   if (editMode) return base;
@@ -1433,6 +2052,12 @@ function displayedWidgets() {
   }
   if (spWidget) {
     return buildAnchoredMorphedLayout(base, spWidget, 4, isPort ? 3 : 4);
+  }
+
+  const calWidget = base.find((w) => w.type === "calendar");
+  const calTarget = getCalendarMorphTarget(calWidget);
+  if (calWidget && calTarget) {
+    return buildAnchoredMorphedLayout(base, calWidget, calTarget.cs, calTarget.rs);
   }
   return base;
 }
@@ -2735,12 +3360,89 @@ function populateWidgetContent(tile, w) {
     `;
   } else if (w.type === "calendar") {
     tile.classList.add("clickable");
-    tile.onclick = () => { if (!editMode) openModal("modal-calendar"); };
-    tile.innerHTML = `
-      ${header("CALENDAR")}
-      <div style="font-size:14px;font-weight:600">09:30 Standup &amp; Sprint Sync</div>
-      <div class="muted" style="font-size:12px">3 events today · Tap for all</div>
-    `;
+    tile.onclick = () => { if (!editMode) openCalendarModal(); };
+    const pinned = getPinnedFlight();
+    const todayEvents = getCalendarEventsForDay(0);
+    const tomorrowEvents = getCalendarEventsForDay(1);
+    const calState = liveData.calendar || {};
+    const isExpanded = w.rs >= 2;
+    const isFullStrip = w.cs >= 4 && w.rs === 1;
+    const isCompact = w.cs === 1 && w.rs === 1;
+
+    const info = pinned ? describeFlightState(pinned) : null;
+    const badgeHtml = info
+      ? `<span class="cal-flight-pill ${info.pillClass}">${escapeHtml(isCompact ? info.shortPill : (info.ok ? (pinned.status.status_desc || info.statusLabel) : info.shortPill))}</span>`
+      : `<span class="cal-flight-pill future">${calState.configured ? `${todayEvents.length} TODAY` : "SETUP"}</span>`;
+
+    const agendaBody = (maxToday, maxTmrw, compact) => {
+      if (!calState.configured) {
+        return `<div class="muted" style="font-size:11px">Add .ics feed in Feeds</div>`;
+      }
+      if (isCompact) {
+        return pinned
+          ? renderAgendaRows(todayEvents, 2, true, "No events today")
+          : `
+            <div class="cal-sec-label">Today</div>
+            ${renderAgendaRows(todayEvents, 2, true, "Clear")}
+            <div class="cal-sec-label" style="margin-top:4px">Tomorrow</div>
+            ${renderAgendaRows(tomorrowEvents, 1, true, "Clear")}
+          `;
+      }
+      if (!isExpanded && pinned) {
+        return renderAgendaRows(todayEvents, maxToday, compact, "No events today");
+      }
+      if (!isExpanded && !pinned && w.cs >= 2) {
+        return `
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start">
+            <div>
+              <div class="cal-sec-label">Today</div>
+              ${renderAgendaRows(todayEvents, 3, true, "Clear")}
+            </div>
+            <div style="border-left:1px solid var(--border);padding-left:10px">
+              <div class="cal-sec-label">Tomorrow</div>
+              ${renderAgendaRows(tomorrowEvents, 3, true, "Clear")}
+            </div>
+          </div>
+        `;
+      }
+      return `
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div>
+            <div class="cal-sec-label">Today</div>
+            ${renderAgendaRows(todayEvents, maxToday, compact, "Clear")}
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:6px">
+            <div class="cal-sec-label">Tomorrow</div>
+            ${renderAgendaRows(tomorrowEvents, maxTmrw, compact, "Clear")}
+          </div>
+        </div>
+      `;
+    };
+
+    if (isFullStrip && pinned) {
+      tile.innerHTML = `
+        ${header("CALENDAR", badgeHtml)}
+        <div style="display:grid;grid-template-columns:4fr 4fr 4fr;gap:12px;align-items:center;flex:1;min-height:0">
+          ${renderFlightAccent(pinned, false)}
+          <div style="border-left:1px solid var(--border);padding-left:10px">
+            <div class="cal-sec-label">Today</div>
+            ${renderAgendaRows(todayEvents, 2, true, "Clear")}
+          </div>
+          <div style="border-left:1px solid var(--border);padding-left:10px">
+            <div class="cal-sec-label">Tomorrow</div>
+            ${renderAgendaRows(tomorrowEvents, 2, true, "Clear")}
+          </div>
+        </div>
+      `;
+    } else {
+      tile.innerHTML = `
+        ${header("CALENDAR", badgeHtml)}
+        ${renderFlightAccent(pinned, isCompact)}
+        <div class="cal-widget-agenda">
+          ${agendaBody(pinned ? 2 : 3, 2, isCompact)}
+        </div>
+      `;
+    }
   } else if (w.type === "wifi") {
     tile.classList.add("clickable");
     tile.onclick = () => { if (!editMode) openModal("modal-wifi"); };
@@ -5405,6 +6107,8 @@ loadBambuStatus();
 loadSpotifyStatus();
 loadPolestarStatus();
 loadCommute();
+loadCalendar();
+loadFlights();
 loadNetworkStatus();
 startEventStream();
 
@@ -5418,3 +6122,6 @@ setInterval(() => {
   if (eventSource && eventSource.readyState === EventSource.OPEN) return;
   loadPolestarStatus();
 }, 30000);
+setInterval(() => {
+  loadCalendar(false);
+}, 600000);

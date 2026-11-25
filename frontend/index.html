@@ -67,7 +67,7 @@
               <span class="live-dot"></span>
               <span id="hero-greeting">Good afternoon</span>
             </span>
-            <button class="hero-pill hero-pill-btn" onclick="openModal('modal-calendar')" title="Open Today's Calendar">
+            <button class="hero-pill hero-pill-btn" onclick="openCalendarModal()" title="Open Today's Calendar">
               <span>Next:</span>
               <strong>17:30</strong>
               <span>Pickup Groceries</span>
@@ -357,17 +357,69 @@
       </div>
     </div>
 
-    <!-- MODAL: Calendar -->
+    <!-- MODAL: Calendar & Flights -->
     <div id="modal-calendar" class="modal" onclick="closeModal('modal-calendar')">
-      <div class="modal-card wide" onclick="event.stopPropagation()">
-        <div class="modal-head">
-          <h3>Today's Calendar</h3>
-          <button class="btn-secondary" onclick="closeModal('modal-calendar')">Close</button>
+      <div class="modal-card wide" style="width:min(720px,94vw);padding:0;overflow:hidden;gap:0" onclick="event.stopPropagation()">
+        <div class="modal-head" style="padding:18px 20px 12px">
+          <h3>Calendar</h3>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn-secondary" onclick="refreshCalendarAndFlights()" title="Refresh" aria-label="Refresh calendar and flights">↻</button>
+            <button class="btn-secondary" onclick="closeModal('modal-calendar')">Close</button>
+          </div>
         </div>
-        <div class="cal-list">
-          <div class="cal-item"><span class="cal-bar" style="background:#4f8cff"></span><span class="cal-time">09:30</span><span>Standup &amp; Sprint Sync</span></div>
-          <div class="cal-item"><span class="cal-bar" style="background:#34d399"></span><span class="cal-time">14:00</span><span>Dentist Appointment</span></div>
-          <div class="cal-item"><span class="cal-bar" style="background:#f59e0b"></span><span class="cal-time">17:30</span><span>Pickup Groceries</span></div>
+
+        <div class="cal-tab-bar">
+          <button class="cal-tab-btn active" data-cal-tab="schedule" onclick="setCalendarModalTab('schedule')">Schedule</button>
+          <button class="cal-tab-btn" data-cal-tab="flights" onclick="setCalendarModalTab('flights')">Flights</button>
+          <button class="cal-tab-btn" data-cal-tab="feeds" onclick="setCalendarModalTab('feeds')">Feeds</button>
+        </div>
+
+        <div id="cal-tab-schedule" class="cal-tab-panel">
+          <div class="cal-split">
+            <div class="cal-month-pane">
+              <div class="cal-month-nav">
+                <span id="cal-month-title" style="font-size:14px;font-weight:700"></span>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <button class="btn-secondary" style="padding:3px 9px;font-size:12px" onclick="shiftCalendarMonth(-1)" aria-label="Previous month">‹</button>
+                  <button class="btn-secondary" style="padding:3px 10px;font-size:11px" onclick="jumpCalendarToday()">Today</button>
+                  <button class="btn-secondary" style="padding:3px 9px;font-size:12px" onclick="shiftCalendarMonth(1)" aria-label="Next month">›</button>
+                </div>
+              </div>
+              <div class="cal-grid-7 cal-weekdays">
+                <span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span>
+              </div>
+              <div id="cal-month-grid" class="cal-grid-7"></div>
+            </div>
+            <div class="cal-agenda-pane">
+              <div id="cal-selected-day-label" class="cal-sec-label"></div>
+              <div id="modal-pinned-flight"></div>
+              <div id="cal-selected-day-agenda" class="cal-agenda-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="cal-tab-flights" class="cal-tab-panel" style="display:none">
+          <div class="flight-add-box">
+            <input id="flight-title-input" type="text" placeholder="Label (optional)" />
+            <div class="flight-add-row">
+              <input id="flight-code-input" type="text" placeholder="KL1253" style="width:105px;text-transform:uppercase" />
+              <input id="flight-date-input" type="date" style="flex:1" />
+              <button class="btn-primary" style="height:34px;padding:0 14px;white-space:nowrap" onclick="addTrackedFlight()">Add</button>
+            </div>
+          </div>
+          <div id="flight-saved-list" class="commute-saved-list"></div>
+        </div>
+
+        <div id="cal-tab-feeds" class="cal-tab-panel" style="display:none">
+          <div class="muted" style="font-size:12px">One <code>.ics</code> or <code>webcal://</code> URL per line.</div>
+          <textarea id="calendar-ics-input" rows="3" placeholder="https://.../calendar.ics" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:12px;font-family:monospace;color:var(--text);outline:none;resize:vertical"></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span id="calendar-feed-status" class="muted" style="font-size:11px"></span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="btn-secondary" style="height:34px;padding:0 12px" onclick="syncCalendarNow()">Sync now</button>
+              <button class="btn-primary" style="height:34px;padding:0 16px" onclick="saveCalendarIcsUrls()">Save</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

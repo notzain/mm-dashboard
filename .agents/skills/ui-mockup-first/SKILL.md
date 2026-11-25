@@ -26,6 +26,10 @@ approve the layout, hierarchy, and interactions first.
      - Give `<canvas>` / interactive stage containers explicit CSS height/min-height so they never collapse to `0px`.
    - Keep the mockup faithful to the target layout, information hierarchy, and
      widget states—not just generic placeholder text.
+   - **Minimal, non-AI copy**: Avoid overexplaining—skip verbose paragraphs,
+     parenthetical examples, or hand-holding subtitles. A short one-line hint
+     is fine where format matters (e.g. `One .ics or webcal:// URL per line.`),
+     otherwise use terse, functional labels.
    - **Always accommodate different grid sizes**: When mocking up dashboard
      widgets or grid layouts, include previews across relevant grid sizes
      (e.g., `1×1`, `2×1`, `4×1`, `2×2`, `4×2`, `1×4`, and both 16:9 horizontal

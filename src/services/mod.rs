@@ -1,5 +1,7 @@
 pub mod bambu;
+pub mod calendar;
 pub mod commute;
+pub mod flights;
 pub mod makerworld;
 pub mod network;
 pub mod pihole;

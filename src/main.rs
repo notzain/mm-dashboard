@@ -312,6 +312,47 @@ async fn api_commute_route(Query(q): Query<CommuteRouteQuery>) -> Json<services:
     Json(route)
 }
 
+#[derive(Deserialize)]
+struct CalendarSyncBody {
+    #[serde(default)]
+    urls: Vec<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn api_calendar_sync(Json(body): Json<CalendarSyncBody>) -> Json<services::calendar::CalendarResponse> {
+    let urls = body.urls;
+    let force = body.force;
+    let res = tokio::task::spawn_blocking(move || services::calendar::fetch_calendars(&urls, force))
+        .await
+        .unwrap_or_else(|_| services::calendar::CalendarResponse {
+            ok: false,
+            events: Vec::new(),
+            error: "Calendar sync failed".to_string(),
+        });
+    Json(res)
+}
+
+#[derive(Deserialize)]
+struct FlightStatusQuery {
+    flight: String,
+    date: String,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn api_flight_status(Query(q): Query<FlightStatusQuery>) -> Json<services::flights::FlightStatus> {
+    let flight = q.flight;
+    let date = q.date;
+    let force = q.force;
+    let status = tokio::task::spawn_blocking(move || {
+        services::flights::fetch_flight_status(&flight, &date, force)
+    })
+    .await
+    .unwrap_or_else(|_| services::flights::fetch_flight_status("", "", false));
+    Json(status)
+}
+
 async fn api_network_status(State(st): State<AppState>) -> Json<services::network::NetworkState> {
     let net = st.network.read().await.clone();
     Json(net)
@@ -1130,6 +1171,8 @@ async fn main() {
         .route("/api/location/search", get(api_location_search))
         .route("/api/commute/search", get(api_commute_search))
         .route("/api/commute/route", get(api_commute_route))
+        .route("/api/calendar", post(api_calendar_sync))
+        .route("/api/flights/status", get(api_flight_status))
         .route("/api/network", get(api_network_status))
         .route("/api/network/test", post(api_network_test))
         .route("/api/pihole", get(api_pihole))
