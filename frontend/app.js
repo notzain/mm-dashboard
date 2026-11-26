@@ -1,28 +1,11 @@
+import { escapeHtml, formatEtaTime, formatRelativeUnix, fmtMs, getIsoWeek, openModal, closeModal, getInput, setInput, getBtn, getImg, qs, qsa } from "./js/utils.js";
+import { liveData, registerWidgetRefresher, getSavedLocation, currentCityName, syncLocationLabels } from "./js/state.js";
+import { THEMES, THEME_NAMES, initLocalStorageSyncHook, setSuppressConfigSync } from "./js/config.js";
+import { applyNetworkStatus, loadNetworkStatus, runNetworkTest, openNetworkModal, renderNetworkModal } from "./js/features/network.js";
+
+initLocalStorageSyncHook();
+
 // --- Theme & Orientation ---
-const THEMES = [
-  "midnight",
-  "nordic",
-  "polestar",
-  "forest",
-  "crimson",
-  "synthwave",
-  "mocha",
-  "tokyo",
-  "daylight",
-  "paper",
-];
-const THEME_NAMES = {
-  midnight: "Midnight",
-  nordic: "Nordic",
-  polestar: "Polestar",
-  forest: "Forest",
-  crimson: "Crimson",
-  synthwave: "Synthwave",
-  mocha: "Mocha",
-  tokyo: "Tokyo Night",
-  daylight: "Daylight",
-  paper: "Warm Paper",
-};
 
 let themeIdx = Math.max(0, THEMES.indexOf(localStorage.getItem("mm_theme") || "midnight"));
 function applyTheme() {
@@ -75,63 +58,7 @@ function toggleOrientation() {
 }
 applyOrientation();
 
-// --- Live Data State ---
-let liveData = {
-  hm: "08:42",
-  sec: "00",
-  date: "Tuesday, November 24, 2026",
-  weather: { temp_c: "--°C", description: "Loading...", wind_kmh: "-- km/h", kind: "cloudy" },
-  pihole: { blocked_pct: "24.8%", total_queries: "18,420", status: "Demo" },
-  wifi: { ssid: "HomeNet_5G", svg: "" },
-  polestarColor: localStorage.getItem("mm_polestar_color") || "Thunder",
-  polestar: null,
-  bambu: null,
-  spotify: null,
-  commute: [],
-  calendar: { configured: false, ok: false, events: [], error: "" },
-  flights: [],
-  network: null,
-  printQueueMsg: "Idle",
-};
-
-function getSavedLocation() {
-  try {
-    const raw = localStorage.getItem("mm_location");
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.lat === "number" && typeof parsed.lon === "number") {
-      return parsed;
-    }
-  } catch (e) {}
-  return null;
-}
-
-function currentCityName() {
-  const saved = getSavedLocation();
-  if (saved && saved.name) return saved.name;
-  if (liveData.weather && liveData.weather.location) return liveData.weather.location;
-  return "Local";
-}
-
-function syncLocationLabels() {
-  const city = currentCityName();
-  const toolbarCity = document.getElementById("toolbar-city");
-  if (toolbarCity) toolbarCity.textContent = city;
-  const greetEl = document.getElementById("hero-greeting");
-  if (greetEl) {
-    const h = new Date().getHours();
-    const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-    greetEl.textContent = part;
-  }
-}
-
-function getIsoWeek(d) {
-  const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  const dayNum = date.getUTCDay() || 7;
-  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-  return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
-}
+// --- Live Data State (imported from ./js/state.js) ---
 
 function updateClockData() {
   const now = new Date();
@@ -144,9 +71,9 @@ function updateClockData() {
     day: "numeric",
     year: "numeric",
   });
-  document.querySelectorAll("[data-bind='hm']").forEach((el) => (el.textContent = liveData.hm));
-  document.querySelectorAll("[data-bind='sec']").forEach((el) => (el.textContent = liveData.sec));
-  document.querySelectorAll("[data-bind='date']").forEach((el) => (el.textContent = liveData.date));
+  qsa("[data-bind='hm']").forEach((el) => (el.textContent = liveData.hm));
+  qsa("[data-bind='sec']").forEach((el) => (el.textContent = liveData.sec));
+  qsa("[data-bind='date']").forEach((el) => (el.textContent = liveData.date));
 
   const greetEl = document.getElementById("hero-greeting");
   if (greetEl) {
@@ -175,14 +102,17 @@ function weatherIconSvg(kind, isDay = true) {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z"/></svg>`;
 }
 
+/** @type {any} */
 const polestarSceneOverride = {
   minutes: null,
   kind: null,
   lights: "auto",
 };
 let polestarSceneOpen = false;
+/** @type {any} */
 let modalPolestar3dViewer = null;
 
+/** @type {{ odo: number | null, lat: number | null, lon: number | null, lastMovedAt: number }} */
 const polestarMotionState = {
   odo: null,
   lat: null,
@@ -211,7 +141,7 @@ function currentPolestarEnv() {
 
 function syncPolestar3DEnvironment() {
   const env = currentPolestarEnv();
-  document.querySelectorAll(".widget-tile").forEach((tile) => {
+  qsa(".widget-tile").forEach((tile) => {
     if (tile._polestar3d && typeof tile._polestar3d.setEnvironment === "function") {
       tile._polestar3d.setEnvironment(env);
     }
@@ -228,17 +158,19 @@ async function loadWeather() {
       ? `?lat=${encodeURIComponent(saved.lat)}&lon=${encodeURIComponent(saved.lon)}&city=${encodeURIComponent(saved.name || "")}`
       : "";
     const res = await fetch(`/api/weather${qs}`);
-    liveData.weather = await res.json();
+    const w = await res.json();
+    liveData.weather = w;
+    if (!w) return;
     const city = currentCityName();
-    document.getElementById("weather-backdrop").setAttribute("data-kind", liveData.weather.kind);
+    document.getElementById("weather-backdrop")?.setAttribute("data-kind", w.kind || "cloudy");
     const ht = document.getElementById("hero-weather-temp");
     const hd = document.getElementById("hero-weather-desc");
     const hw = document.getElementById("hero-weather-wind");
     const hi = document.getElementById("hero-weather-icon");
-    if (ht) ht.textContent = liveData.weather.temp_c;
-    if (hd) hd.textContent = liveData.weather.description;
-    if (hw) hw.textContent = `Wind ${liveData.weather.wind_kmh} · ${city}`;
-    if (hi) hi.innerHTML = weatherIconSvg(liveData.weather.kind, liveData.weather.is_day !== false);
+    if (ht) ht.textContent = w.temp_c || "--°C";
+    if (hd) hd.textContent = w.description || "";
+    if (hw) hw.textContent = `Wind ${w.wind_kmh || "-- km/h"} · ${city}`;
+    if (hi) hi.innerHTML = weatherIconSvg(w.kind || "cloudy", w.is_day !== false);
     syncLocationLabels();
     refreshWidgetsOfType("weather");
     syncPolestar3DEnvironment();
@@ -277,7 +209,7 @@ function toggleLocationDrawer(forceOpen) {
   const shouldOpen = typeof forceOpen === "boolean" ? forceOpen : drawer.style.display === "none";
   drawer.style.display = shouldOpen ? "flex" : "none";
   if (shouldOpen) {
-    const input = document.getElementById("location-search-input");
+    const input = getInput("location-search-input");
     if (input) {
       input.focus();
       if (!input.value.trim()) {
@@ -290,6 +222,7 @@ function toggleLocationDrawer(forceOpen) {
   }
 }
 
+/** @type {any} */
 let locationSearchTimer = null;
 function onLocationSearchInput(val) {
   clearTimeout(locationSearchTimer);
@@ -343,14 +276,12 @@ function selectLocation(name, lat, lon) {
   toggleLocationDrawer(false);
   loadWeather();
   loadCommute();
-  if (typeof showToast === "function") {
-    showToast(`Location set to ${name}`, "success");
-  }
+  window.showToast?.(`Location set to ${name}`, "success");
 }
 
 function useBrowserLocation() {
   if (!navigator.geolocation) {
-    if (typeof showToast === "function") showToast("Browser geolocation unavailable", "error");
+    window.showToast?.("Browser geolocation unavailable", "error");
     return;
   }
   navigator.geolocation.getCurrentPosition(
@@ -360,7 +291,7 @@ function useBrowserLocation() {
       selectLocation("Current Location", lat, lon);
     },
     () => {
-      if (typeof showToast === "function") showToast("Location permission denied", "error");
+      window.showToast?.("Location permission denied", "error");
     },
     { timeout: 8000 }
   );
@@ -408,7 +339,7 @@ function renderWeatherModal() {
     strip.innerHTML = hourly
       .slice(0, 12)
       .map((h) => {
-        const isRain = h.precip_prob >= 50 || h.kind === "rain" || h.kind === "storm";
+        const isRain = (h.precip_prob ?? 0) >= 50 || h.kind === "rain" || h.kind === "storm";
         const isFrost = Number(h.temp_c) <= 2;
         const cls = isRain ? "rain-risk" : isFrost ? "frost-risk" : "";
         return `
@@ -466,12 +397,15 @@ async function loadWifiQr() {
   try {
     const res = await fetch("/api/wifi-qr");
     liveData.wifi = await res.json();
-    document.getElementById("wifi-ssid").textContent = liveData.wifi.ssid;
-    document.getElementById("wifi-qr-box").innerHTML = liveData.wifi.svg;
+    const ssidEl = document.getElementById("wifi-ssid");
+    const qrBox = document.getElementById("wifi-qr-box");
+    if (ssidEl) ssidEl.textContent = liveData.wifi.ssid;
+    if (qrBox) qrBox.innerHTML = liveData.wifi.svg;
     refreshWidgetsOfType("wifi");
   } catch (e) {}
 }
 
+/** @type {string | null} */
 let lastBambuOnlineState = null;
 
 function showDashboardToast({ kind, title, message, autoDismissMs = 0 }) {
@@ -516,14 +450,14 @@ function applyBambuStatus(next) {
   }
   liveData.bambu = next;
   const bBadge = document.getElementById("bambu-status-badge");
-  if (bBadge) {
-    const shortModel = (liveData.bambu.model || "Printer").replace(/^Bambu Lab\s+/i, "");
-    if (!liveData.bambu.online) {
+  if (bBadge && next) {
+    const shortModel = (next.model || "Printer").replace(/^Bambu Lab\s+/i, "");
+    if (!next.online) {
       bBadge.className = "fit-badge warn";
       bBadge.textContent = "● Offline";
-    } else if (liveData.bambu.gcode_state === "RUNNING") {
+    } else if (next.gcode_state === "RUNNING") {
       bBadge.className = "fit-badge ok";
-      bBadge.textContent = `● ${shortModel} · ${liveData.bambu.progress_pct}%`;
+      bBadge.textContent = `● ${shortModel} · ${next.progress_pct}%`;
     } else {
       bBadge.className = "fit-badge ok";
       bBadge.textContent = `● ${shortModel}`;
@@ -588,7 +522,7 @@ function applyPolestarStatus(next) {
       polestarMotionState.lastMovedAt = 0;
     } else {
       const odoMoved = polestarMotionState.odo != null && next.odometer_km != null && next.odometer_km > polestarMotionState.odo;
-      const gpsMoved = polestarMotionState.lat != null && next.latitude != null && next.longitude != null &&
+      const gpsMoved = polestarMotionState.lat != null && polestarMotionState.lon != null && next.latitude != null && next.longitude != null &&
         (Math.abs(next.latitude - polestarMotionState.lat) > 0.00025 || Math.abs(next.longitude - polestarMotionState.lon) > 0.00025);
       if (odoMoved || gpsMoved) {
         polestarMotionState.lastMovedAt = Date.now();
@@ -698,6 +632,7 @@ function getCommuteOrigin() {
 }
 
 let commuteLoadSeq = 0;
+/** @type {any} */
 let commuteRetryTimer = null;
 
 async function loadCommute(forceRefresh = false) {
@@ -791,8 +726,10 @@ const COMMUTE_CURVE_PRESETS = {
 const COMMUTE_IDLE_MODES = ["Off", "30m", "1h", "Pause"];
 let commuteKeyProbeState = getTomTomKey() ? "ok" : "none";
 let commuteKeyRevealed = false;
+/** @type {number | null} */
 let commuteCurveHoverHour = null;
 let commuteCurveInitDone = false;
+/** @type {any} */
 let commuteRefreshTimer = null;
 let commuteLastRefreshAt = 0;
 let commuteLastActivityAt = Date.now();
@@ -808,7 +745,7 @@ function getTomTomKey() {
 
 function tomtomHeaders() {
   const key = getTomTomKey();
-  return key ? { "X-TomTom-Key": key } : {};
+  return /** @type {Record<string, string>} */ (key ? { "X-TomTom-Key": key } : {});
 }
 
 function getCommuteCurve() {
@@ -925,7 +862,7 @@ function setCommuteModalTab(tab) {
 function renderCommuteProbe() {
   const mark = document.getElementById("commute-probe-mark");
   const clearBtn = document.getElementById("commute-tomtom-clear");
-  const input = document.getElementById("commute-tomtom-key");
+  const input = getInput("commute-tomtom-key");
   if (mark) {
     mark.className = "commute-probe-mark";
     if (commuteKeyProbeState === "pending") {
@@ -950,7 +887,7 @@ function renderCommuteProbe() {
 function renderCommuteCurve() {
   const curve = getCommuteCurve();
   const activePreset = getCommutePreset();
-  document.querySelectorAll("#commute-preset-pills .commute-preset-pill").forEach((b) => {
+  qsa("#commute-preset-pills .commute-preset-pill").forEach((b) => {
     b.classList.toggle("active", b.dataset.preset === activePreset);
   });
 
@@ -1050,7 +987,7 @@ function renderCommuteIdle() {
 }
 
 function renderCommuteSettings() {
-  const input = document.getElementById("commute-tomtom-key");
+  const input = getInput("commute-tomtom-key");
   const key = getTomTomKey();
   if (input && document.activeElement !== input) {
     input.value = key;
@@ -1069,12 +1006,12 @@ function onTomTomKeyInput() {
 
 function toggleTomTomKeyReveal() {
   commuteKeyRevealed = !commuteKeyRevealed;
-  const input = document.getElementById("commute-tomtom-key");
+  const input = getInput("commute-tomtom-key");
   if (input) input.type = commuteKeyRevealed ? "text" : "password";
 }
 
 async function saveTomTomKey() {
-  const input = document.getElementById("commute-tomtom-key");
+  const input = getInput("commute-tomtom-key");
   const next = (input ? input.value : "").trim();
   if (!next) {
     clearTomTomKey();
@@ -1103,7 +1040,7 @@ async function saveTomTomKey() {
 function clearTomTomKey() {
   localStorage.removeItem("mm_tomtom_api_key");
   commuteKeyProbeState = "none";
-  const input = document.getElementById("commute-tomtom-key");
+  const input = getInput("commute-tomtom-key");
   if (input) input.value = "";
   renderCommuteProbe();
   loadCommute(true);
@@ -1125,18 +1062,12 @@ function openCommuteModal() {
   openModal("modal-commute");
 }
 
-function formatEtaTime(durationMin) {
-  if (!durationMin || durationMin <= 0) return "";
-  const eta = new Date(Date.now() + Number(durationMin) * 60000);
-  const hh = String(eta.getHours()).padStart(2, "0");
-  const mm = String(eta.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
-}
+// formatEtaTime imported from ./js/utils.js
 
 function renderCommuteModal() {
   const originEl = document.getElementById("commute-origin-label");
-  const titleInput = document.getElementById("commute-title-input");
-  const originInput = document.getElementById("commute-origin-input");
+  const titleInput = getInput("commute-title-input");
+  const originInput = getInput("commute-origin-input");
   const originReset = document.getElementById("commute-origin-reset");
   const listEl = document.getElementById("commute-saved-list");
   const origin = getCommuteOrigin();
@@ -1208,6 +1139,7 @@ function renameCommuteDestination(idx, nextName) {
   refreshWidgetsOfType("commute");
 }
 
+/** @type {any} */
 let commuteSearchTimer = null;
 function onCommuteSearchInput(val) {
   clearTimeout(commuteSearchTimer);
@@ -1263,7 +1195,7 @@ function addCommuteDestinationFromEl(btn) {
     lon: Number(btn.dataset.lon),
   });
   saveCommuteDestinations(list);
-  const input = document.getElementById("commute-search-input");
+  const input = getInput("commute-search-input");
   const resEl = document.getElementById("commute-search-results");
   if (input) input.value = "";
   if (resEl) {
@@ -1273,6 +1205,7 @@ function addCommuteDestinationFromEl(btn) {
   loadCommute();
 }
 
+/** @type {any} */
 let commuteOriginTimer = null;
 function onCommuteOriginInput(val) {
   clearTimeout(commuteOriginTimer);
@@ -1370,17 +1303,15 @@ function getCalendarIcsUrls() {
 }
 
 function saveCalendarIcsUrls() {
-  const el = document.getElementById("calendar-ics-input");
+  const el = getInput("calendar-ics-input");
   const raw = el ? el.value : "";
   localStorage.setItem("mm_calendar_ics_urls", raw.trim());
   loadCalendar(true);
-  if (typeof showToast === "function") {
-    showToast("Calendar feed saved", "success");
-  }
+  window.showToast?.("Calendar feed saved", "success");
 }
 
 function syncCalendarNow() {
-  const el = document.getElementById("calendar-ics-input");
+  const el = getInput("calendar-ics-input");
   if (el) {
     localStorage.setItem("mm_calendar_ics_urls", el.value.trim());
   }
@@ -1423,7 +1354,7 @@ async function loadCalendar(forceRefresh = false) {
       configured: true,
       ok: false,
       events: liveData.calendar.events || [],
-      error: `Sync failed (${e && e.message ? e.message : "network error"})`,
+      error: `Sync failed (${e instanceof Error ? e.message : "network error"})`,
     };
   }
   refreshWidgetsOfType("calendar");
@@ -1515,7 +1446,7 @@ function getCalendarEventsByDate() {
 }
 
 function setCalendarModalTab(tab) {
-  document.querySelectorAll("#modal-calendar .cal-tab-btn").forEach((btn) => {
+  qsa("#modal-calendar .cal-tab-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.calTab === tab);
   });
   ["schedule", "flights", "feeds"].forEach((t) => {
@@ -1569,6 +1500,7 @@ function formatFlightDayBadge(dateStr, short = false) {
 }
 
 let flightLoadSeq = 0;
+/** @type {any} */
 let flightPollTimer = null;
 
 async function loadFlights(forceRefresh = false) {
@@ -1643,11 +1575,11 @@ function getPinnedFlight() {
 }
 
 function openCalendarModal() {
-  const dateInput = document.getElementById("flight-date-input");
+  const dateInput = getInput("flight-date-input");
   if (dateInput && !dateInput.value) {
     dateInput.value = localDateIso(0);
   }
-  const icsInput = document.getElementById("calendar-ics-input");
+  const icsInput = getInput("calendar-ics-input");
   if (icsInput && document.activeElement !== icsInput) {
     icsInput.value = localStorage.getItem("mm_calendar_ics_urls") || "";
   }
@@ -1661,13 +1593,13 @@ function openCalendarModal() {
 }
 
 function addTrackedFlight() {
-  const titleEl = document.getElementById("flight-title-input");
-  const codeEl = document.getElementById("flight-code-input");
-  const dateEl = document.getElementById("flight-date-input");
+  const titleEl = getInput("flight-title-input");
+  const codeEl = getInput("flight-code-input");
+  const dateEl = getInput("flight-date-input");
   const rawCode = (codeEl ? codeEl.value : "").trim().toUpperCase().replace(/\s+/g, "");
   const dateVal = (dateEl ? dateEl.value : "") || localDateIso(0);
   if (!rawCode) {
-    if (typeof showToast === "function") showToast("Enter a flight number (e.g. KL1253)", "error");
+    window.showToast?.("Enter a flight number (e.g. KL1253)", "error");
     return;
   }
   const title = (titleEl ? titleEl.value : "").trim();
@@ -1952,87 +1884,7 @@ function renderCalendarModal() {
     .join("");
 }
 
-// --- Network Speed & Latency ---
-function formatRelativeUnix(unixSec) {
-  if (!unixSec) return "Not tested yet";
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(unixSec));
-  if (diff < 60) return "Just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  return `${Math.floor(diff / 3600)}h ago`;
-}
-
-function applyNetworkStatus(next) {
-  liveData.network = next;
-  refreshWidgetsOfType("network");
-  const modal = document.getElementById("modal-network");
-  if (modal && modal.classList.contains("open")) {
-    renderNetworkModal();
-  }
-}
-
-async function loadNetworkStatus() {
-  try {
-    const res = await fetch("/api/network");
-    applyNetworkStatus(await res.json());
-  } catch (e) {}
-}
-
-async function runNetworkTest() {
-  try {
-    if (liveData.network) {
-      applyNetworkStatus({ ...liveData.network, testing: true, status: "Testing..." });
-    }
-    const res = await fetch("/api/network/test", { method: "POST" });
-    applyNetworkStatus(await res.json());
-  } catch (e) {}
-}
-
-function openNetworkModal() {
-  renderNetworkModal();
-  openModal("modal-network");
-}
-
-function renderNetworkModal() {
-  const n = liveData.network || {};
-  const titleEl = document.getElementById("network-modal-title");
-  const subEl = document.getElementById("network-modal-sub");
-  const metricsEl = document.getElementById("network-modal-metrics");
-  const histEl = document.getElementById("network-modal-history");
-  const btnEl = document.getElementById("network-test-btn");
-
-  if (btnEl) {
-    btnEl.disabled = Boolean(n.testing);
-    btnEl.textContent = n.testing ? "Testing..." : "↻ Run Test";
-  }
-  if (titleEl) {
-    titleEl.textContent = n.download_mbps != null ? `${n.download_mbps} Mbps` : "-- Mbps";
-  }
-  if (subEl) {
-    subEl.textContent = n.testing ? "Measuring latency and download speed..." : `${n.status || "Idle"} · ${formatRelativeUnix(n.tested_unix)}`;
-  }
-  if (metricsEl) {
-    metricsEl.innerHTML = `
-      <div class="net-metric-box"><div class="net-metric-label">Ping</div><div class="net-metric-val">${n.ping_ms != null ? `${n.ping_ms} ms` : "--"}</div></div>
-      <div class="net-metric-box"><div class="net-metric-label">Jitter</div><div class="net-metric-val">${n.jitter_ms != null ? `${n.jitter_ms} ms` : "--"}</div></div>
-      <div class="net-metric-box"><div class="net-metric-label">Loss</div><div class="net-metric-val">${n.loss_pct != null ? `${n.loss_pct}%` : "--"}</div></div>
-    `;
-  }
-  if (histEl) {
-    const hist = Array.isArray(n.history) ? n.history : [];
-    histEl.innerHTML = hist.length
-      ? hist
-          .map(
-            (s) => `
-            <div class="commute-route-row">
-              <span><strong>${s.download_mbps} Mbps</strong> · ${s.ping_ms} ms ping</span>
-              <span class="muted" style="font-size:11px">${escapeHtml(formatRelativeUnix(s.tested_unix))}</span>
-            </div>
-          `
-          )
-          .join("")
-      : `<div class="muted" style="font-size:12px">No test history yet.</div>`;
-  }
-}
+// --- Network Speed & Latency (imported from ./js/features/network.js) ---
 
 // --- Customizable Widget Grid Engine ---
 const DEFAULT_LANDSCAPE = [
@@ -2096,6 +1948,7 @@ function transferWidgets(sourceList, targetMode) {
       targetRs = 4;
     }
 
+    /** @type {import("./js/types.d.ts").WidgetConfig | null} */
     let chosen = null;
     for (let tryCs = targetCs; tryCs >= 1 && !chosen; tryCs--) {
       for (let tryRs = targetRs; tryRs >= 1 && !chosen; tryRs--) {
@@ -2131,8 +1984,11 @@ function saveWidgets(list) {
 
 let editMode = false;
 let dragging = false;
+/** @type {any} */
 let dragStart = null;
+/** @type {any} */
 let selection = null;
+/** @type {any} */
 let widgetDrag = null;
 let widgetsByMode = {
   landscape: null,
@@ -2149,6 +2005,7 @@ function currentWidgets() {
 let spotifyMorphMode = localStorage.getItem("mm_spotify_morph_mode") || "auto"; // "minimized" | "maximized" | "auto"
 if (!["minimized", "maximized", "auto"].includes(spotifyMorphMode)) spotifyMorphMode = "auto";
 let spotifyMorphActive = false;
+/** @type {any} */
 let spotifyMorphGraceTimer = null;
 let spotifyMorphGraceSec = 0;
 const SPOTIFY_MORPH_GRACE_TOTAL = 10;
@@ -2194,15 +2051,15 @@ function toggleWidgetActionDock(btn) {
   const dock = btn && btn.closest(".widget-action-dock");
   if (!dock) return;
   const willOpen = !dock.classList.contains("is-open");
-  document.querySelectorAll(".widget-action-dock.is-open").forEach((d) => {
+  qsa(".widget-action-dock.is-open").forEach((d) => {
     if (d !== dock) d.classList.remove("is-open");
   });
   dock.classList.toggle("is-open", willOpen);
 }
 
 document.addEventListener("click", (e) => {
-  if (!e.target.closest(".widget-action-dock")) {
-    document.querySelectorAll(".widget-action-dock.is-open").forEach((d) => d.classList.remove("is-open"));
+  if (!(e.target instanceof Element) || !e.target.closest(".widget-action-dock")) {
+    qsa(".widget-action-dock.is-open").forEach((d) => d.classList.remove("is-open"));
   }
 });
 
@@ -2279,7 +2136,7 @@ function setPolestarThreshold(val) {
   const n = Math.max(5, Math.min(50, Number(val) || 20));
   polestarLowThreshold = n;
   localStorage.setItem("mm_polestar_threshold", String(n));
-  const slider = document.getElementById("ps-modal-threshold");
+  const slider = getInput("ps-modal-threshold");
   const label = document.getElementById("ps-modal-threshold-val");
   if (slider && Number(slider.value) !== n) slider.value = String(n);
   if (label) label.textContent = `${n}%`;
@@ -2556,7 +2413,7 @@ function morphGridWithFlip() {
   if (!grid) return;
   const gridRect = grid.getBoundingClientRect();
   const firstRects = new Map();
-  const prevTiles = Array.from(grid.querySelectorAll(".widget-tile"));
+  const prevTiles = qsa(".widget-tile", grid);
 
   prevTiles.forEach((el) => {
     const id = el.dataset.widgetId;
@@ -2564,13 +2421,14 @@ function morphGridWithFlip() {
   });
 
   const nextIds = new Set(displayedWidgets().map((w) => String(w.id)));
+  /** @type {HTMLElement[]} */
   const exitingClones = [];
   prevTiles.forEach((el) => {
     const id = el.dataset.widgetId;
-    if (!nextIds.has(id)) {
+    if (id && !nextIds.has(id)) {
       const r = firstRects.get(id);
       if (!r) return;
-      const clone = el.cloneNode(true);
+      const clone = /** @type {HTMLElement} */ (el.cloneNode(true));
       clone.classList.add("widget-exiting-clone");
       clone.style.top = `${r.top - gridRect.top}px`;
       clone.style.left = `${r.left - gridRect.left}px`;
@@ -2585,9 +2443,9 @@ function morphGridWithFlip() {
   exitingClones.forEach((clone) => grid.appendChild(clone));
 
   const dur = 480;
-  grid.querySelectorAll(".widget-tile").forEach((el) => {
+  qsa(".widget-tile", grid).forEach((el) => {
     const id = el.dataset.widgetId;
-    const first = firstRects.get(id);
+    const first = id ? firstRects.get(id) : null;
     if (first) {
       const last = el.getBoundingClientRect();
       const dx = first.left - last.left;
@@ -2631,11 +2489,11 @@ function toggleEditMode(on) {
     updateHeroMorphPill();
   }
   selection = null;
-  document.getElementById("edit-toolbar").classList.toggle("open", editMode);
+  document.getElementById("edit-toolbar")?.classList.toggle("open", editMode);
   const cornerActions = document.getElementById("corner-actions");
   if (cornerActions) cornerActions.classList.toggle("hidden-mode", editMode);
   if (!editMode) {
-    document.getElementById("picker-bar").classList.remove("open");
+    document.getElementById("picker-bar")?.classList.remove("open");
   }
   renderGrid();
   if (!editMode) {
@@ -2678,6 +2536,7 @@ function canPlaceRect(c, r, cs, rs, excludeId = null) {
 
 function pointerToGridCell(clientX, clientY) {
   const grid = document.getElementById("widget-grid");
+  if (!grid) return { c: 1, r: 1 };
   const rect = grid.getBoundingClientRect();
   const { cols, rows } = gridDims();
   const relX = Math.max(0, Math.min(rect.width - 1, clientX - rect.left));
@@ -2743,6 +2602,7 @@ function removeWidget(id) {
 
 function renderGrid() {
   const grid = document.getElementById("widget-grid");
+  if (!grid) return;
   grid.innerHTML = "";
   const { cols, rows } = gridDims();
 
@@ -2775,14 +2635,14 @@ function renderGrid() {
   for (const w of displayedWidgets()) {
     const tile = document.createElement("div");
     tile.className = "widget-tile";
-    tile.dataset.widgetId = w.id;
+    tile.dataset.widgetId = String(w.id);
     tile.dataset.widgetType = w.type;
     tile.style.gridColumn = `${w.c} / span ${w.cs}`;
     tile.style.gridRow = `${w.r} / span ${w.rs}`;
     populateWidgetContent(tile, w);
     if (editMode) {
       tile.onmousedown = (e) => {
-        if (e.button !== 0 || e.target.closest(".widget-remove, .widget-resize-handle, .widget-action-dock")) return;
+        if (e.button !== 0 || !(e.target instanceof Element) || e.target.closest(".widget-remove, .widget-resize-handle, .widget-action-dock")) return;
         e.preventDefault();
         const cell = pointerToGridCell(e.clientX, e.clientY);
         widgetDrag = {
@@ -2827,24 +2687,28 @@ function renderGrid() {
   }
 
   const picker = document.getElementById("picker-bar");
-  if (editMode && selection) {
-    const cs = Math.abs(selection.c2 - selection.c1) + 1;
-    const rs = Math.abs(selection.r2 - selection.r1) + 1;
-    document.getElementById("sel-info").textContent = `Selected ${cs}×${rs}`;
-    picker.classList.add("open");
-  } else {
-    picker.classList.remove("open");
+  if (picker) {
+    if (editMode && selection) {
+      const cs = Math.abs(selection.c2 - selection.c1) + 1;
+      const rs = Math.abs(selection.r2 - selection.r1) + 1;
+      const selInfo = document.getElementById("sel-info");
+      if (selInfo) selInfo.textContent = `Selected ${cs}×${rs}`;
+      picker.classList.add("open");
+    } else {
+      picker.classList.remove("open");
+    }
   }
 }
 
 function refreshWidgetsOfType(type) {
-  document.querySelectorAll(`.widget-tile[data-widget-type="${type}"]`).forEach((tile) => {
+  qsa(`.widget-tile[data-widget-type="${type}"]`).forEach((tile) => {
     const id = Number(tile.dataset.widgetId);
     const w = displayedWidgets().find((item) => item.id === id);
     if (w) populateWidgetContent(tile, w);
   });
 }
 
+/** @type {any} */
 let widgetLyricsState = {
   key: "",
   loading: false,
@@ -2857,7 +2721,9 @@ async function ensureWidgetLyrics(sp) {
   if (!sp || !sp.track || sp.track === "Nothing playing") return;
   const key = `${sp.track}|${sp.artist}|${sp.album}`;
   if (widgetLyricsState.key === key) return;
-  widgetLyricsState = { key, loading: true, synced: [], plain: "", activeIdx: -1 };
+  /** @type {any} */
+  const nextLyricsState = { key, loading: true, synced: [], plain: "", activeIdx: -1 };
+  widgetLyricsState = nextLyricsState;
   try {
     const qs = new URLSearchParams({
       track: sp.track || "",
@@ -2951,6 +2817,7 @@ function updateWidgetKaraokeLines(posMs) {
   }
 }
 
+/** @type {any} */
 let polestarChargersState = {
   key: "",
   fetchedAt: 0,
@@ -2962,12 +2829,14 @@ let polestarChargersState = {
   lon: null,
 };
 
+/** @type {{ lat: number | null, lon: number | null, zoom: number, userMoved: boolean }} */
 let polestarMapView = {
   lat: null,
   lon: null,
   zoom: 16,
   userMoved: false,
 };
+/** @type {any} */
 let polestarMapFetchTimer = null;
 
 function getPolestarTargetCoords(ps) {
@@ -2987,6 +2856,10 @@ function mapRadiusForZoom(zoom) {
   return 2.0;
 }
 
+/**
+ * @param {any} ps
+ * @param {{ lat: number, lon: number } | null} [forceCenter]
+ */
 async function ensurePolestarChargers(ps, forceCenter = null) {
   const carCoords = getPolestarTargetCoords(ps);
   const target = forceCenter || carCoords;
@@ -3053,6 +2926,10 @@ setInterval(() => {
   }
 }, 120_000);
 
+/**
+ * @param {number} idx
+ * @param {HTMLElement | null} [badgeEl]
+ */
 function selectPolestarCharger(idx, badgeEl = null) {
   const prevRect = badgeEl ? badgeEl.getBoundingClientRect() : null;
   polestarChargersState.selectedIdx = idx;
@@ -3083,7 +2960,9 @@ function tileXYToLatLon(x, y, zoom) {
   return { lat: (latRad * 180) / Math.PI, lon };
 }
 
+/** @type {any} */
 let polestarZoomAnimId = null;
+/** @type {any} */
 let polestarMapLibreState = {
   map: null,
   container: null,
@@ -3441,7 +3320,7 @@ function updatePolestarMapDom() {
   const tilesLayer = mapEl.querySelector(".charger-map-tiles");
   if (tilesLayer) {
     // Drop any stale layers other than the current active layer and the new tileZ
-    const allLayers = Array.from(tilesLayer.querySelectorAll(".charger-map-tile-layer"));
+    const allLayers = qsa(".charger-map-tile-layer", tilesLayer);
     let activeLayer = allLayers.find((l) => Number(l.dataset.z) === tileZ);
     allLayers.forEach((l) => {
       const lz = Number(l.dataset.z);
@@ -3456,12 +3335,12 @@ function updatePolestarMapDom() {
       }
     });
     // Ensure at most one background layer exists
-    const bgLayers = Array.from(tilesLayer.querySelectorAll('.charger-map-tile-layer[data-role="bg"]'));
+    const bgLayers = qsa('.charger-map-tile-layer[data-role="bg"]', tilesLayer);
     while (bgLayers.length > 1) {
-      bgLayers.shift().remove();
+      bgLayers.shift()?.remove();
     }
     // Reposition & rescale any remaining background layer to match current viewLat/viewLon/zoom
-    tilesLayer.querySelectorAll('.charger-map-tile-layer[data-role="bg"]').forEach((bg) => {
+    qsa('.charger-map-tile-layer[data-role="bg"]', tilesLayer).forEach((bg) => {
       const bgZ = Number(bg.dataset.z);
       const bgScale = Math.pow(2, zoom - bgZ);
       bg.style.transform = `scale(${bgScale.toFixed(4)})`;
@@ -3470,7 +3349,7 @@ function updatePolestarMapDom() {
       const bgBy = Math.floor(bgCenter.y);
       const bgFx = (bgCenter.x - bgBx) * 256;
       const bgFy = (bgCenter.y - bgBy) * 256;
-      bg.querySelectorAll(".charger-map-tile").forEach((img) => {
+      qsa(".charger-map-tile", bg).forEach((img) => {
         const parts = (img.dataset.tile || "").split("/");
         if (parts.length === 3) {
           const dx = Number(parts[1]) - bgBx;
@@ -3507,7 +3386,7 @@ function updatePolestarMapDom() {
       }
     }
     const existing = new Map();
-    activeLayer.querySelectorAll(".charger-map-tile").forEach((img) => {
+    qsa(".charger-map-tile", activeLayer).forEach((img) => {
       const k = img.dataset.tile;
       if (!needed.has(k)) {
         img.remove();
@@ -3517,11 +3396,12 @@ function updatePolestarMapDom() {
     });
 
     const checkCleanupBg = () => {
-      const imgs = Array.from(activeLayer.querySelectorAll(".charger-map-tile"));
+      if (!activeLayer) return;
+      const imgs = /** @type {HTMLImageElement[]} */ (qsa(".charger-map-tile", activeLayer));
       if (imgs.length && imgs.every((im) => im.complete)) {
         setTimeout(() => {
           if (Math.round(polestarMapView.zoom) === tileZ) {
-            tilesLayer.querySelectorAll('.charger-map-tile-layer[data-role="bg"]').forEach((bg) => bg.remove());
+            qsa('.charger-map-tile-layer[data-role="bg"]', tilesLayer).forEach((bg) => bg.remove());
           }
         }, 380);
       }
@@ -3595,6 +3475,7 @@ function positionPolestarPopover() {
   pop.style.top = `${top.toFixed(1)}px`;
 }
 
+/** @param {DOMRect | null} [fromRect] */
 function updatePolestarPopoverDom(fromRect = null) {
   const mapEl = document.getElementById("polestar-charger-map");
   if (!mapEl) return;
@@ -3610,26 +3491,28 @@ function updatePolestarPopoverDom(fromRect = null) {
   }
   const temp = document.createElement("div");
   temp.innerHTML = html.trim();
-  const nextPop = temp.firstElementChild;
+  const nextPop = /** @type {HTMLElement | null} */ (temp.firstElementChild);
+  if (!nextPop) return;
   if (pop) pop.replaceWith(nextPop);
   else mapEl.appendChild(nextPop);
   pop = nextPop;
   positionPolestarPopover();
 
-  if (fromRect) {
-    const last = pop.getBoundingClientRect();
+  if (fromRect && pop instanceof HTMLElement) {
+    const pEl = pop;
+    const last = pEl.getBoundingClientRect();
     const dx = fromRect.left + fromRect.width / 2 - (last.left + last.width / 2);
     const dy = fromRect.top + fromRect.height / 2 - (last.top + last.height / 2);
     const sx = Math.max(0.18, fromRect.width / Math.max(1, last.width));
     const sy = Math.max(0.2, fromRect.height / Math.max(1, last.height));
-    pop.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
-    pop.style.opacity = "0.55";
-    pop.style.transition = "none";
+    pEl.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+    pEl.style.opacity = "0.55";
+    pEl.style.transition = "none";
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        pop.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease";
-        pop.style.transform = "";
-        pop.style.opacity = "1";
+        pEl.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease";
+        pEl.style.transform = "";
+        pEl.style.opacity = "1";
       });
     });
   }
@@ -3783,18 +3666,17 @@ function populateWidgetContent(tile, w) {
     );
 
     tile.classList.remove("polestar-alert-low", "polestar-alert-complete");
-    if (isLowBattery && ps.charging_status !== "Charging") {
+    if (isLowBattery && ps?.charging_status !== "Charging") {
       tile.classList.add("polestar-alert-low");
     } else if (isChargeComplete) {
       tile.classList.add("polestar-alert-complete");
     }
 
-    const socText = connected && ps.battery_pct != null ? `${ps.battery_pct}% SoC` : "78% SoC";
-    const rangeStr = connected && ps.range_km != null ? `${ps.range_km} km range` : "342 km range";
-    const hasCoords = connected && ps.latitude != null && ps.longitude != null;
+    const socText = connected && ps?.battery_pct != null ? `${ps.battery_pct}% SoC` : "78% SoC";
+    const rangeStr = connected && ps?.range_km != null ? `${ps.range_km} km range` : "342 km range";
     let locHtml = `<span class="muted">Demo Mode</span>`;
-    if (connected) {
-      if (hasCoords) {
+    if (connected && ps) {
+      if (ps.latitude != null && ps.longitude != null) {
         const locLabel = ps.location_address || `${ps.latitude.toFixed(4)}, ${ps.longitude.toFixed(4)}`;
         locHtml = `<button class="polestar-loc-link" onclick="event.stopPropagation(); openPolestarMapModal()">📍 ${escapeHtml(locLabel)}</button>`;
       } else {
@@ -3938,7 +3820,8 @@ function populateWidgetContent(tile, w) {
     } else {
       ensureSpotifyQuickPlaylists();
       const hasTrack = Boolean(sp.track && sp.track.trim() && sp.track !== "Nothing playing");
-      const pct = sp.duration_ms > 0 ? Math.min(100, (sp.progress_ms / sp.duration_ms) * 100) : 0;
+      const spDur = sp.duration_ms || 0;
+      const pct = spDur > 0 ? Math.min(100, ((sp.progress_ms || 0) / spDur) * 100) : 0;
       const eqHtml = hasTrack
         ? `<span class="spotify-eq ${sp.playing ? "" : "paused"}" aria-hidden="true"><span></span><span></span><span></span><span></span></span>`
         : "";
@@ -4134,7 +4017,7 @@ function populateWidgetContent(tile, w) {
       </div>
       <div class="bambu-foot">
         <div class="bambu-ams-dots" title="AMS Lite">${trays}</div>
-        <div class="bambu-temps muted">${online ? `${b.nozzle_temp.toFixed(0)}° / ${b.bed_temp.toFixed(0)}°` : "Tap to scan"}</div>
+        <div class="bambu-temps muted">${online && b ? `${(b.nozzle_temp ?? 0).toFixed(0)}° / ${(b.bed_temp ?? 0).toFixed(0)}°` : "Tap to scan"}</div>
       </div>
     `;
   } else if (w.type === "pihole") {
@@ -4413,17 +4296,18 @@ function resetPolestarView(btn) {
 function setPolestarColor(color) {
   liveData.polestarColor = color;
   localStorage.setItem("mm_polestar_color", color);
-  document.querySelectorAll(`.widget-tile[data-widget-type="polestar"]`).forEach((tile) => {
+  qsa(`.widget-tile[data-widget-type="polestar"]`).forEach((tile) => {
     if (tile._polestar3d) tile._polestar3d.setColor(color);
     const label = tile.querySelector(".polestar-colors .muted");
     if (label) label.textContent = color;
-    tile.querySelectorAll(".swatch").forEach((b) => {
+    qsa(".swatch", tile).forEach((b) => {
       b.classList.toggle("active", b.title === color);
     });
   });
 }
 
 // --- Auto-Hiding Corner Controls ---
+/** @type {any} */
 let hideCornerTimer = null;
 function wakeCornerButton() {
   const actions = document.getElementById("corner-actions");
@@ -4441,36 +4325,37 @@ window.addEventListener("touchstart", wakeCornerButton);
 let modelSource = localStorage.getItem("mm_model_source") || "makerworld";
 let mwCategoryId = 0;
 let mwCategoriesLoaded = false;
+/** @type {any[]} */
 let mwCategories = [];
 let mwNeedsVerifyCode = false;
 let modelsLoaded = false;
 
 function showScreen(name) {
-  document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
-  document.getElementById(`screen-${name}`).classList.add("active");
+  qsa(".screen").forEach((s) => s.classList.remove("active"));
+  document.getElementById(`screen-${name}`)?.classList.add("active");
   if (name === "printables" && !modelsLoaded) {
     modelsLoaded = true;
     initModelsBrowser();
   }
 }
-function openModal(id) {
-  document.getElementById(id).classList.add("open");
-}
-function closeModal(id) {
-  document.getElementById(id).classList.remove("open");
-}
+// openModal / closeModal imported from ./js/utils.js
 
 // --- Printables Grid & Detail ---
 let printablesQuery = "";
 let printablesOffset = 0;
+/** @type {any} */
 let printablesCursor = null;
 let printablesHasMore = false;
+/** @type {number | null} */
 let printablesTotalCount = null;
 let printablesLoadedCount = 0;
 let printablesLoading = false;
 let printablesRequestId = 0;
+/** @type {IntersectionObserver | null} */
 let printablesObserver = null;
+/** @type {any[]} */
 let printablesCols = [];
+/** @type {any[]} */
 let printablesCards = [];
 let printablesLastColCount = 0;
 let printablesGridPref = localStorage.getItem("mm_printables_cols") || "auto";
@@ -4486,7 +4371,7 @@ function getMasonryColumnCount() {
 }
 
 function updateGridSizeButtons() {
-  document.querySelectorAll(".grid-size-btn").forEach((btn) => {
+  qsa(".grid-size-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.cols === printablesGridPref);
   });
 }
@@ -4537,7 +4422,7 @@ window.addEventListener("resize", () => relayoutMasonry(false));
 updateGridSizeButtons();
 
 function quickSearch(q) {
-  document.getElementById("search-input").value = q;
+  setInput("search-input", q);
   searchPrintables();
 }
 
@@ -4562,10 +4447,12 @@ function updatePrintablesStatus() {
   const statusEl = document.getElementById("search-status");
   const sentinel = document.getElementById("printables-sentinel");
 
-  if (printablesTotalCount !== null) {
-    statusEl.textContent = `Showing ${printablesLoadedCount.toLocaleString()} of ${printablesTotalCount.toLocaleString()} results`;
-  } else {
-    statusEl.textContent = `Live Printables (${printablesLoadedCount.toLocaleString()} shown)`;
+  if (statusEl) {
+    if (printablesTotalCount !== null) {
+      statusEl.textContent = `Showing ${printablesLoadedCount.toLocaleString()} of ${printablesTotalCount.toLocaleString()} results`;
+    } else {
+      statusEl.textContent = `Live Printables (${printablesLoadedCount.toLocaleString()} shown)`;
+    }
   }
 
   if (!sentinel) return;
@@ -4625,7 +4512,7 @@ function setModelSource(src, forceSearch = false) {
   if (tabMw) tabMw.classList.toggle("active", src === "makerworld");
   if (tabPr) tabPr.classList.toggle("active", src === "printables");
 
-  const input = document.getElementById("search-input");
+  const input = getInput("search-input");
   if (input) {
     input.placeholder = src === "makerworld"
       ? "Search MakerWorld models..."
@@ -4673,7 +4560,7 @@ function searchModels() {
 }
 
 async function searchPrintables() {
-  const q = document.getElementById("search-input").value.trim();
+  const q = (getInput("search-input")?.value ?? "").trim();
   const grid = document.getElementById("printables-grid");
   const sentinel = document.getElementById("printables-sentinel");
 
@@ -4688,9 +4575,9 @@ async function searchPrintables() {
   printablesCards = [];
 
   initMasonryColumns(grid);
-  if (grid.parentElement) grid.parentElement.scrollTop = 0;
+  if (grid && grid.parentElement) grid.parentElement.scrollTop = 0;
   if (sentinel) sentinel.style.display = "none";
-  document.getElementById("search-status").textContent =
+  const _ss = document.getElementById("search-status"); if (_ss) _ss.textContent =
     modelSource === "makerworld" ? "Searching MakerWorld..." : "Searching Printables...";
 
   ensurePrintablesObserver();
@@ -4754,26 +4641,36 @@ async function loadNextPrintablesBatch() {
   } catch (e) {
     if (reqId !== printablesRequestId) return;
     printablesLoading = false;
-    document.getElementById("search-status").textContent =
-      printablesLoadedCount > 0 ? "Failed to load more" : "Search failed";
+    const statusEl = document.getElementById("search-status");
+    if (statusEl) {
+      statusEl.textContent = printablesLoadedCount > 0 ? "Failed to load more" : "Search failed";
+    }
     if (sentinel && printablesLoadedCount > 0) {
       sentinel.textContent = "Failed to load more";
     }
   }
 }
 
+/** @type {any} */
 let selectedMakerWorldProfile = null;
 
 async function openProjectDetail(id) {
   showScreen("detail");
   selectedMakerWorldProfile = null;
-  document.getElementById("detail-title").textContent = "Loading project...";
-  document.getElementById("detail-author").textContent = "";
-  document.getElementById("detail-stats").textContent = "";
-  document.getElementById("detail-description").textContent = "Fetching project details...";
-  document.getElementById("detail-stls").innerHTML = "";
-  document.getElementById("detail-thumbs").innerHTML = "";
-  document.getElementById("detail-main-img").src = "";
+  const setTxt = (elId, txt) => {
+    const el = document.getElementById(elId);
+    if (el) el.textContent = txt;
+  };
+  setTxt("detail-title", "Loading project...");
+  setTxt("detail-author", "");
+  setTxt("detail-stats", "");
+  setTxt("detail-description", "Fetching project details...");
+  const stlsEl = document.getElementById("detail-stls");
+  if (stlsEl) stlsEl.innerHTML = "";
+  const thumbsReset = document.getElementById("detail-thumbs");
+  if (thumbsReset) thumbsReset.innerHTML = "";
+  const mainImgReset = getImg("detail-main-img");
+  if (mainImgReset) mainImgReset.src = "";
 
   const isMW = modelSource === "makerworld";
   const filesLabel = document.getElementById("detail-files-label");
@@ -4787,33 +4684,34 @@ async function openProjectDetail(id) {
     const d = await res.json();
     if (d.error) throw new Error(d.error);
 
-    document.getElementById("detail-title").textContent = d.title;
-    document.getElementById("detail-author").textContent = `by ${d.author} · Model #${d.id}`;
-    document.getElementById("detail-stats").textContent = d.stats || `♥ ${d.likes || 0} · ↓ ${d.downloads || 0}`;
-    document.getElementById("detail-description").textContent = d.description || "No description.";
+    setTxt("detail-title", d.title);
+    setTxt("detail-author", `by ${d.author} · Model #${d.id}`);
+    setTxt("detail-stats", d.stats || `♥ ${d.likes || 0} · ↓ ${d.downloads || 0}`);
+    setTxt("detail-description", d.description || "No description.");
 
-    const mainImg = document.getElementById("detail-main-img");
+    const mainImg = getImg("detail-main-img");
     const thumbs = document.getElementById("detail-thumbs");
     if (Array.isArray(d.image_urls) && d.image_urls.length > 0) {
-      mainImg.src = d.image_urls[0];
+      if (mainImg) mainImg.src = d.image_urls[0];
       d.image_urls.forEach((url, idx) => {
         const div = document.createElement("div");
         div.className = "thumb-item" + (idx === 0 ? " active" : "");
         div.innerHTML = `<img src="${url}" alt="" referrerpolicy="no-referrer" />`;
         div.onclick = () => {
-          mainImg.src = url;
-          thumbs.querySelectorAll(".thumb-item").forEach((el) => el.classList.remove("active"));
+          if (mainImg) mainImg.src = url;
+          if (thumbs) qsa(".thumb-item", thumbs).forEach((el) => el.classList.remove("active"));
           div.classList.add("active");
         };
-        thumbs.appendChild(div);
+        if (thumbs) thumbs.appendChild(div);
       });
     }
 
     const listEl = document.getElementById("detail-stls");
+    const queueBtn = document.getElementById("btn-queue-print");
     if (isMW) {
       const profiles = Array.isArray(d.profiles) ? d.profiles : [];
       if (profiles.length === 0) {
-        listEl.innerHTML = `<div class="muted" style="font-size:12px">No print profiles available.</div>`;
+        if (listEl) listEl.innerHTML = `<div class="muted" style="font-size:12px">No print profiles available.</div>`;
       } else {
         selectedMakerWorldProfile = profiles.find((p) => p.a1_mini_ready) || profiles[0];
         profiles.forEach((p) => {
@@ -4834,13 +4732,13 @@ async function openProjectDetail(id) {
           `;
           row.onclick = () => {
             selectedMakerWorldProfile = p;
-            listEl.querySelectorAll(".mw-profile-row").forEach((el) => el.classList.remove("selected"));
+            if (listEl) qsa(".mw-profile-row", listEl).forEach((el) => el.classList.remove("selected"));
             row.classList.add("selected");
           };
-          listEl.appendChild(row);
+          if (listEl) listEl.appendChild(row);
         });
       }
-      document.getElementById("btn-queue-print").onclick = () => openPrintModal(d.id, d.title, "makerworld", selectedMakerWorldProfile);
+      if (queueBtn) queueBtn.onclick = () => openPrintModal(d.id, d.title, "makerworld", selectedMakerWorldProfile);
     } else {
       for (const s of d.stls || []) {
         const row = document.createElement("div");
@@ -4852,23 +4750,28 @@ async function openProjectDetail(id) {
           </div>
           <button class="btn-view-3d">View 3D</button>
         `;
-        row.querySelector(".btn-view-3d").onclick = () => loadStlPreview(d.id, s.id, s.name);
-        listEl.appendChild(row);
+        const viewBtn = qs(".btn-view-3d", row);
+        if (viewBtn) viewBtn.onclick = () => loadStlPreview(d.id, s.id, s.name);
+        if (listEl) listEl.appendChild(row);
       }
-      document.getElementById("btn-queue-print").onclick = () => openPrintModal(d.id, d.title, "printables", null);
+      if (queueBtn) queueBtn.onclick = () => openPrintModal(d.id, d.title, "printables", null);
     }
   } catch (e) {
-    document.getElementById("detail-title").textContent = "Failed to load project";
+    setTxt("detail-title", "Failed to load project");
   }
 }
 
+/** @type {any} */
 let stlViewer = null;
 async function loadStlPreview(printId, stlId, name) {
   openModal("modal-stl");
-  document.getElementById("stl-modal-title").textContent = name;
+  const stlTitle = document.getElementById("stl-modal-title");
+  if (stlTitle) stlTitle.textContent = name;
   const badge = document.getElementById("stl-fit-badge");
-  badge.className = "fit-badge";
-  badge.textContent = "Loading STL...";
+  if (badge) {
+    badge.className = "fit-badge";
+    badge.textContent = "Loading STL...";
+  }
 
   if (!stlViewer) {
     stlViewer = new window.StlBuildPlateViewer(document.getElementById("stl-canvas"));
@@ -4882,49 +4785,66 @@ async function loadStlPreview(printId, stlId, name) {
     const buf = await res.arrayBuffer();
     const info = stlViewer.loadStlBuffer(buf);
     if (!info) {
-      badge.className = "fit-badge warn";
-      badge.textContent = "Could not parse STL mesh";
+      if (badge) {
+        badge.className = "fit-badge warn";
+        badge.textContent = "Could not parse STL mesh";
+      }
       return;
     }
     const dims = `${info.sizeX.toFixed(1)} × ${info.sizeY.toFixed(1)} × ${info.sizeZ.toFixed(1)} mm`;
-    if (info.fits) {
-      badge.className = "fit-badge ok";
-      badge.textContent = `Fits Bambu A1 · ${dims}`;
-    } else {
-      badge.className = "fit-badge warn";
-      badge.textContent = `Exceeds 256 mm plate · ${dims}`;
+    if (badge) {
+      if (info.fits) {
+        badge.className = "fit-badge ok";
+        badge.textContent = `Fits Bambu A1 · ${dims}`;
+      } else {
+        badge.className = "fit-badge warn";
+        badge.textContent = `Exceeds 256 mm plate · ${dims}`;
+      }
     }
   } catch (e) {
-    badge.className = "fit-badge warn";
-    badge.textContent = "Failed to load STL";
+    if (badge) {
+      badge.className = "fit-badge warn";
+      badge.textContent = "Failed to load STL";
+    }
   }
 }
 
 // --- Bambu Modals ---
 let selectedTrayId = 0;
+/** @type {any} */
 let pendingPrint = { id: "", title: "" };
 
 function renderBambuModal() {
   const b = liveData.bambu;
   if (!b) return;
-  document.getElementById("bambu-modal-model").textContent = b.model || "Bambu Lab A1";
-  document.getElementById("bambu-modal-addr").textContent = b.ip ? `${b.ip} · SN ${b.serial || "—"}` : "Not configured";
+  const modelEl = document.getElementById("bambu-modal-model");
+  if (modelEl) modelEl.textContent = b.model || "Bambu Lab A1";
+  const addrEl = document.getElementById("bambu-modal-addr");
+  if (addrEl) addrEl.textContent = b.ip ? `${b.ip} · SN ${b.serial || "—"}` : "Not configured";
   const badge = document.getElementById("bambu-online-badge");
   const printBadge = document.getElementById("print-online-badge");
   const label = b.online ? `● Online · ${b.gcode_state}` : "● Offline";
-  badge.className = `fit-badge ${b.online ? "ok" : "warn"}`;
-  badge.textContent = label;
+  if (badge) {
+    badge.className = `fit-badge ${b.online ? "ok" : "warn"}`;
+    badge.textContent = label;
+  }
   if (printBadge) {
-    printBadge.className = badge.className;
+    printBadge.className = `fit-badge ${b.online ? "ok" : "warn"}`;
     printBadge.textContent = label;
   }
-  document.getElementById("bambu-nozzle").textContent = b.online ? `${b.nozzle_temp.toFixed(0)}°C` : "--°C";
-  document.getElementById("bambu-bed").textContent = b.online ? `${b.bed_temp.toFixed(0)}°C` : "--°C";
-  document.getElementById("bambu-progress").textContent = b.online
-    ? (b.gcode_state === "RUNNING" ? `${b.progress_pct}% (${b.remaining_mins}m)` : b.gcode_state)
-    : "Offline";
+  const nozEl = document.getElementById("bambu-nozzle");
+  if (nozEl) nozEl.textContent = b.online ? `${(b.nozzle_temp ?? 0).toFixed(0)}°C` : "--°C";
+  const bedEl = document.getElementById("bambu-bed");
+  if (bedEl) bedEl.textContent = b.online ? `${(b.bed_temp ?? 0).toFixed(0)}°C` : "--°C";
+  const progEl = document.getElementById("bambu-progress");
+  if (progEl) {
+    progEl.textContent = b.online
+      ? (b.gcode_state === "RUNNING" ? `${b.progress_pct}% (${b.remaining_mins}m)` : b.gcode_state)
+      : "Offline";
+  }
 
   const traysEl = document.getElementById("bambu-trays");
+  if (!traysEl) return;
   traysEl.innerHTML = "";
   for (const t of b.trays || []) {
     const div = document.createElement("div");
@@ -4940,11 +4860,11 @@ function renderBambuModal() {
   }
 
   const activePrint = b.online && (b.gcode_state === "RUNNING" || b.gcode_state === "PAUSE");
-  const btnPR = document.getElementById("bambu-ctrl-pause-resume");
+  const btnPR = getBtn("bambu-ctrl-pause-resume");
   const iconPR = document.getElementById("bambu-pause-icon");
   const labelPR = document.getElementById("bambu-pause-label");
-  const btnStop = document.getElementById("bambu-ctrl-stop");
-  const btnLight = document.getElementById("bambu-ctrl-light");
+  const btnStop = getBtn("bambu-ctrl-stop");
+  const btnLight = getBtn("bambu-ctrl-light");
   const lightLabel = document.getElementById("bambu-light-label");
 
   if (btnPR && iconPR && labelPR) {
@@ -5007,6 +4927,10 @@ async function toggleBambuLight() {
   await sendBambuControl("light", nextOn);
 }
 
+/**
+ * @param {string} action
+ * @param {boolean | null} [lightOn]
+ */
 async function sendBambuControl(action, lightOn = null) {
   const fb = document.getElementById("bambu-control-feedback");
   if (fb) fb.textContent = `Sending ${action}...`;
@@ -5029,13 +4953,13 @@ async function sendBambuControl(action, lightOn = null) {
 
 function openBambuModal() {
   if (liveData.bambu) {
-    if (liveData.bambu.ip) document.getElementById("bambu-ip").value = liveData.bambu.ip;
-    if (liveData.bambu.serial) document.getElementById("bambu-serial").value = liveData.bambu.serial;
+    if (liveData.bambu.ip) setInput("bambu-ip", liveData.bambu.ip);
+    if (liveData.bambu.serial) setInput("bambu-serial", liveData.bambu.serial);
   }
   const details = document.getElementById("bambu-connect-details");
   if (details) {
     const detected = Boolean(liveData.bambu && (liveData.bambu.online || (liveData.bambu.ip && liveData.bambu.serial)));
-    details.open = !detected;
+    if (details instanceof HTMLDetailsElement) details.open = !detected;
   }
   renderBambuModal();
   openModal("modal-bambu");
@@ -5043,7 +4967,7 @@ function openBambuModal() {
 
 function setBambuConnectBusy(busy) {
   for (const id of ["bambu-ip", "bambu-serial", "bambu-code", "bambu-scan-btn", "bambu-connect-btn"]) {
-    const el = document.getElementById(id);
+    const el = getBtn(id);
     if (el) el.disabled = busy;
   }
   const bar = document.getElementById("bambu-busy-bar");
@@ -5052,35 +4976,35 @@ function setBambuConnectBusy(busy) {
 
 async function discoverBambu() {
   const msg = document.getElementById("bambu-scan-msg");
-  msg.textContent = "Scanning local network...";
+  if (msg) msg.textContent = "Scanning local network...";
   setBambuConnectBusy(true);
   try {
     const res = await fetch("/api/bambu/discover", { method: "POST" });
     const d = await res.json();
     if (d.found) {
-      document.getElementById("bambu-ip").value = d.ip;
-      document.getElementById("bambu-serial").value = d.serial;
-      msg.textContent = `Found ${d.model} at ${d.ip}`;
+      setInput("bambu-ip", d.ip);
+      setInput("bambu-serial", d.serial);
+      if (msg) msg.textContent = `Found ${d.model} at ${d.ip}`;
     } else {
-      msg.textContent = "No printer detected — enter IP & Serial manually.";
+      if (msg) msg.textContent = "No printer detected — enter IP & Serial manually.";
     }
   } catch (e) {
-    msg.textContent = "Network scan failed — enter IP & Serial manually.";
+    if (msg) msg.textContent = "Network scan failed — enter IP & Serial manually.";
   } finally {
     setBambuConnectBusy(false);
   }
 }
 
 async function connectBambu() {
-  const ip = document.getElementById("bambu-ip").value.trim();
-  const serial = document.getElementById("bambu-serial").value.trim();
-  const access_code = document.getElementById("bambu-code").value.trim();
+  const ip = (getInput("bambu-ip")?.value ?? "").trim();
+  const serial = (getInput("bambu-serial")?.value ?? "").trim();
+  const access_code = (getInput("bambu-code")?.value ?? "").trim();
   const msg = document.getElementById("bambu-scan-msg");
   if (!ip || !serial || !access_code) {
-    msg.textContent = "Enter IP, Serial, and 8-digit Access Code.";
+    if (msg) msg.textContent = "Enter IP, Serial, and 8-digit Access Code.";
     return;
   }
-  msg.textContent = "Connecting to printer...";
+  if (msg) msg.textContent = "Connecting to printer...";
   setBambuConnectBusy(true);
   try {
     await fetch("/api/bambu/connect", {
@@ -5090,19 +5014,28 @@ async function connectBambu() {
     });
     await new Promise((r) => setTimeout(r, 1000));
     await loadBambuStatus();
-    msg.textContent = liveData.bambu && liveData.bambu.online
-      ? "Connected to printer."
-      : (liveData.bambu && liveData.bambu.message ? liveData.bambu.message : "Connection requested.");
+    if (msg) {
+      msg.textContent = liveData.bambu && liveData.bambu.online
+        ? "Connected to printer."
+        : (liveData.bambu && liveData.bambu.message ? liveData.bambu.message : "Connection requested.");
+    }
   } catch (e) {
-    msg.textContent = "Connection request failed.";
+    if (msg) msg.textContent = "Connection request failed.";
   } finally {
     setBambuConnectBusy(false);
   }
 }
 
+/**
+ * @param {string | number} printId
+ * @param {string} title
+ * @param {string} [source]
+ * @param {any} [profile]
+ */
 function openPrintModal(printId, title, source = "printables", profile = null) {
   pendingPrint = { id: printId, title, source, profile };
-  document.getElementById("print-modal-title").textContent = profile ? `${title} (${profile.title})` : title;
+  const titleEl = document.getElementById("print-modal-title");
+  if (titleEl) titleEl.textContent = profile ? `${title} (${profile.title})` : title;
   const metaEl = document.getElementById("print-modal-meta");
   if (metaEl) {
     metaEl.textContent = profile
@@ -5112,6 +5045,7 @@ function openPrintModal(printId, title, source = "printables", profile = null) {
   const fbEl = document.getElementById("print-modal-feedback");
   if (fbEl) fbEl.textContent = "";
   const list = document.getElementById("print-slot-list");
+  if (!list) return;
   list.innerHTML = "";
   const trays = (liveData.bambu && liveData.bambu.trays && liveData.bambu.trays.length)
     ? liveData.bambu.trays
@@ -5135,10 +5069,10 @@ function openPrintModal(printId, title, source = "printables", profile = null) {
       selectedTrayId = t.id;
       list.querySelectorAll(".slot-btn").forEach((el) => {
         el.classList.remove("active");
-        el.lastElementChild.textContent = "Select";
+        if (el.lastElementChild) el.lastElementChild.textContent = "Select";
       });
       btn.classList.add("active");
-      btn.lastElementChild.textContent = "Selected";
+      if (btn.lastElementChild) btn.lastElementChild.textContent = "Selected";
     };
     list.appendChild(btn);
   });
@@ -5148,7 +5082,7 @@ function openPrintModal(printId, title, source = "printables", profile = null) {
 
 async function confirmBambuPrint() {
   const fbEl = document.getElementById("print-modal-feedback");
-  const btn = document.getElementById("btn-confirm-print");
+  const btn = getBtn("btn-confirm-print");
   if (pendingPrint.source === "makerworld") {
     if (!pendingPrint.profile || !pendingPrint.profile.id) {
       if (fbEl) fbEl.textContent = "Select a print profile first.";
@@ -5230,8 +5164,8 @@ async function refreshBambuCloudStatus() {
 
 function openBambuCloudModal() {
   mwNeedsVerifyCode = false;
-  const codeInput = document.getElementById("mw-cloud-code");
-  const btn = document.getElementById("mw-cloud-submit-btn");
+  const codeInput = getInput("mw-cloud-code");
+  const btn = getBtn("mw-cloud-submit-btn");
   const msg = document.getElementById("mw-cloud-msg");
   if (codeInput) {
     codeInput.style.display = "none";
@@ -5244,21 +5178,21 @@ function openBambuCloudModal() {
 }
 
 async function submitBambuCloudLogin() {
-  const email = document.getElementById("mw-cloud-email").value.trim();
-  const password = document.getElementById("mw-cloud-pass").value;
-  const code = document.getElementById("mw-cloud-code").value.trim();
+  const email = (getInput("mw-cloud-email")?.value ?? "").trim();
+  const password = (getInput("mw-cloud-pass")?.value ?? "");
+  const code = (getInput("mw-cloud-code")?.value ?? "").trim();
   const msg = document.getElementById("mw-cloud-msg");
-  const btn = document.getElementById("mw-cloud-submit-btn");
+  const btn = getBtn("mw-cloud-submit-btn");
 
   if (!email) {
-    msg.textContent = "Enter your Bambu Lab email.";
+    if (msg) msg.textContent = "Enter your Bambu Lab email.";
     return;
   }
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   try {
     let data;
     if (mwNeedsVerifyCode) {
-      msg.textContent = "Verifying code...";
+      if (msg) msg.textContent = "Verifying code...";
       const res = await fetch("/api/makerworld/auth/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5266,7 +5200,7 @@ async function submitBambuCloudLogin() {
       });
       data = await res.json();
     } else {
-      msg.textContent = "Signing in...";
+      if (msg) msg.textContent = "Signing in...";
       const res = await fetch("/api/makerworld/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5274,25 +5208,26 @@ async function submitBambuCloudLogin() {
       });
       data = await res.json();
     }
-    msg.textContent = data.message || "";
+    if (msg) msg.textContent = data.message || "";
     if (data.needs_code) {
       mwNeedsVerifyCode = true;
-      document.getElementById("mw-cloud-code").style.display = "block";
-      btn.textContent = "Verify Code";
+      const codeEl = document.getElementById("mw-cloud-code");
+      if (codeEl) codeEl.style.display = "block";
+      if (btn) btn.textContent = "Verify Code";
     } else if (data.ok) {
       await refreshBambuCloudStatus();
       closeModal("modal-bambu-cloud");
     }
   } catch (e) {
-    msg.textContent = "Login request failed.";
+    if (msg) msg.textContent = "Login request failed.";
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
 }
 
 async function saveBambuCloudToken() {
-  const token = document.getElementById("mw-cloud-token").value.trim();
-  const email = document.getElementById("mw-cloud-email").value.trim();
+  const token = (getInput("mw-cloud-token")?.value ?? "").trim();
+  const email = (getInput("mw-cloud-email")?.value ?? "").trim();
   const msg = document.getElementById("mw-cloud-msg");
   const res = await fetch("/api/makerworld/auth/token", {
     method: "POST",
@@ -5300,7 +5235,7 @@ async function saveBambuCloudToken() {
     body: JSON.stringify({ token, email }),
   });
   const data = await res.json();
-  msg.textContent = data.message || "";
+  if (msg) msg.textContent = data.message || "";
   if (data.ok) {
     await refreshBambuCloudStatus();
     closeModal("modal-bambu-cloud");
@@ -5328,7 +5263,7 @@ function renderPolestarModal() {
   const actions = document.getElementById("polestar-connected-actions");
   if (!badge || !form || !actions) return;
 
-  const threshSlider = document.getElementById("ps-modal-threshold");
+  const threshSlider = getInput("ps-modal-threshold");
   const threshLabel = document.getElementById("ps-modal-threshold-val");
   if (threshSlider) threshSlider.value = String(polestarLowThreshold);
   if (threshLabel) threshLabel.textContent = `${polestarLowThreshold}%`;
@@ -5485,7 +5420,7 @@ function setPolestarSceneSky(btn, minutes, label) {
   polestarSceneOverride.minutes = minutes;
   const valEl = document.getElementById("ps-scene-time-val");
   if (valEl) valEl.textContent = label || "Live";
-  const slider = document.getElementById("ps-scene-time-slider");
+  const slider = getInput("ps-scene-time-slider");
   if (slider) slider.value = String(minutes == null ? 785 : minutes);
   syncPolestar3DEnvironment();
 }
@@ -5525,7 +5460,7 @@ function resetPolestarScene() {
   });
   const valEl = document.getElementById("ps-scene-time-val");
   if (valEl) valEl.textContent = "Live";
-  const slider = document.getElementById("ps-scene-time-slider");
+  const slider = getInput("ps-scene-time-slider");
   if (slider) slider.value = "785";
   syncPolestar3DEnvironment();
 }
@@ -5587,9 +5522,9 @@ function openPolestarMapModal() {
 }
 
 async function connectPolestar() {
-  const email = document.getElementById("polestar-email").value.trim();
-  const password = document.getElementById("polestar-password").value;
-  const vin = document.getElementById("polestar-vin").value.trim();
+  const email = (getInput("polestar-email")?.value ?? "").trim();
+  const password = (getInput("polestar-password")?.value ?? "");
+  const vin = (getInput("polestar-vin")?.value ?? "").trim();
   const msg = document.getElementById("polestar-connect-msg");
   if (!email || !password) {
     if (msg) msg.textContent = "Enter your Polestar ID email and password.";
@@ -5637,12 +5572,8 @@ async function disconnectPolestar() {
 }
 
 // --- Spotify Helpers ---
-function fmtMs(ms) {
-  const totalSec = Math.floor((ms || 0) / 1000);
-  return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, "0")}`;
-}
 function connectSpotify() {
-  const input = document.getElementById("spotify-client-id");
+  const input = getInput("spotify-client-id");
   const cid = input ? input.value.trim() : "";
   if ((!liveData.spotify || !liveData.spotify.configured) && !cid) {
     alert("Enter your Spotify Developer App Client ID (or set MM_SPOTIFY_CLIENT_ID).");
@@ -5666,15 +5597,17 @@ let spotifyScrubbing = false;
 
 function syncSpotifyScrubberUi(posMs, durMs) {
   const pct = durMs > 0 ? Math.min(100, (posMs / durMs) * 100) : 0;
-  document.querySelectorAll(".spotify-scrubber, .disco-scrubber:not(.disco-volume-slider)").forEach((el) => {
-    el.max = Math.max(1, durMs || 1);
-    el.value = Math.min(posMs, el.max);
+  qsa(".spotify-scrubber, .disco-scrubber:not(.disco-volume-slider)").forEach((el) => {
+    const inp = /** @type {HTMLInputElement} */ (el);
+    const maxVal = Math.max(1, durMs || 1);
+    inp.max = String(maxVal);
+    inp.value = String(Math.min(posMs, maxVal));
     el.style.setProperty("--pct", `${pct.toFixed(1)}%`);
   });
-  document.querySelectorAll(".spotify-pos-time").forEach((el) => {
+  qsa(".spotify-pos-time").forEach((el) => {
     el.textContent = fmtMs(posMs);
   });
-  document.querySelectorAll(".spotify-dur-time").forEach((el) => {
+  qsa(".spotify-dur-time").forEach((el) => {
     el.textContent = fmtMs(durMs);
   });
   updateActiveKaraokeLine(posMs);
@@ -5701,9 +5634,13 @@ async function onSpotifyScrubCommit(input) {
   }
 }
 
+/** @type {any[]} */
 let spotifyPlaylistsCache = [];
+/** @type {any} */
 let selectedSpotifyPlaylist = null;
+/** @type {any[]} */
 let selectedSpotifyTracks = [];
+/** @type {number | null} */
 let spTracksNextOffset = null;
 let spTracksLoading = false;
 let spTracksMode = "playlist"; // "playlist" | "search"
@@ -5764,7 +5701,7 @@ async function openSpotifyPlaylistsModal() {
 function renderSpotifyPlaylists() {
   const plList = document.getElementById("sp-pl-list");
   if (!plList) return;
-  const q = (document.getElementById("sp-pl-search")?.value || "").toLowerCase().trim();
+  const q = (getInput("sp-pl-search")?.value || "").toLowerCase().trim();
   const filtered = spotifyPlaylistsCache.filter((p) => p.name.toLowerCase().includes(q));
   if (!filtered.length) {
     plList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No playlists found.</div>`;
@@ -5799,12 +5736,12 @@ async function selectSpotifyPlaylist(id) {
   spTracksLoading = false;
   renderSpotifyPlaylists();
 
-  const coverEl = document.getElementById("sp-sel-cover");
+  const coverEl = getImg("sp-sel-cover");
   const nameEl = document.getElementById("sp-sel-name");
   const metaEl = document.getElementById("sp-sel-meta");
   const playBtn = document.getElementById("sp-play-all-btn");
   const filterWrap = document.getElementById("sp-pl-track-filter-wrap");
-  const filterInput = document.getElementById("sp-pl-track-filter");
+  const filterInput = getInput("sp-pl-track-filter");
   const trackList = document.getElementById("sp-track-list");
 
   if (coverEl) {
@@ -5865,7 +5802,7 @@ function renderPlaylistTracks() {
     trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No tracks in this playlist.</div>`;
     return;
   }
-  const q = (document.getElementById("sp-pl-track-filter")?.value || "").toLowerCase().trim();
+  const q = (getInput("sp-pl-track-filter")?.value || "").toLowerCase().trim();
   const matches = selectedSpotifyTracks
     .map((t, idx) => ({ t, idx }))
     .filter(({ t }) => !q || t.name.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q));
@@ -5899,7 +5836,7 @@ function renderPlaylistTracks() {
 }
 
 async function searchSpotifySongs() {
-  const q = (document.getElementById("sp-song-query")?.value || "").trim();
+  const q = (getInput("sp-song-query")?.value || "").trim();
   if (!q) return;
   spTracksMode = "search";
   spTracksNextOffset = null;
@@ -5932,10 +5869,11 @@ async function searchSpotifySongs() {
     selectedSpotifyTracks = tracks;
     if (metaEl) metaEl.textContent = `${tracks.length} results · Click any song to play`;
     if (!tracks.length) {
-      trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No matching songs found.</div>`;
+      if (trackList) trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">No matching songs found.</div>`;
       return;
     }
-    trackList.innerHTML = tracks
+    if (trackList) {
+      trackList.innerHTML = tracks
       .map(
         (t, idx) => `
         <button class="sp-track-row" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
@@ -5951,6 +5889,7 @@ async function searchSpotifySongs() {
       `
       )
       .join("");
+    }
   } catch (e) {
     if (trackList) trackList.innerHTML = `<div class="muted" style="padding:12px;font-size:12px">Search failed.</div>`;
   }
@@ -6009,6 +5948,7 @@ async function sendSpotifyPlay(payload) {
 
 // --- Disco Mode & Synced Karaoke Lyrics ---
 let discoLyricsKey = "";
+/** @type {any[]} */
 let discoSyncedLines = [];
 let discoLastActiveIdx = -1;
 let discoLyricsOffsetMs = 0;
@@ -6155,7 +6095,7 @@ async function openDiscoPlaylist(id) {
 
   const titleEl = document.getElementById("disco-pl-title");
   const metaEl = document.getElementById("disco-pl-meta");
-  const filterEl = document.getElementById("disco-pl-filter");
+  const filterEl = getInput("disco-pl-filter");
   const listEl = document.getElementById("disco-lib-track-list");
 
   if (titleEl) titleEl.textContent = pl.name;
@@ -6196,7 +6136,7 @@ async function loadDiscoPlaylistPage(id, offset, append, seq) {
     spTracksNextOffset = typeof data.next_offset === "number" ? data.next_offset : null;
     renderDiscoPlaylistTracks();
     listEl.scrollTop = prevScroll;
-    if ((document.getElementById("disco-pl-filter")?.value || "").trim()) {
+    if ((getInput("disco-pl-filter")?.value || "").trim()) {
       onDiscoPlaylistJumpInput();
     }
   } catch (e) {
@@ -6246,7 +6186,7 @@ function getDiscoJumpMatches(q) {
 }
 
 function onDiscoPlaylistJumpInput() {
-  const q = (document.getElementById("disco-pl-filter")?.value || "").toLowerCase().trim();
+  const q = (getInput("disco-pl-filter")?.value || "").toLowerCase().trim();
   const menu = document.getElementById("disco-pl-jump-menu");
   if (!menu) return;
   if (!q) {
@@ -6288,7 +6228,7 @@ function onDiscoPlaylistJumpKey(ev) {
   }
   if (ev.key === "Enter") {
     ev.preventDefault();
-    const q = (document.getElementById("disco-pl-filter")?.value || "").toLowerCase().trim();
+    const q = (getInput("disco-pl-filter")?.value || "").toLowerCase().trim();
     const matches = getDiscoJumpMatches(q);
     if (matches.length) jumpToDiscoPlaylistTrack(matches[0].idx);
   }
@@ -6301,13 +6241,13 @@ function jumpToDiscoPlaylistTrack(idx) {
   if (!row) return;
   row.scrollIntoView({ block: "center", behavior: "smooth" });
   row.classList.remove("is-jumped");
-  void row.offsetWidth;
+  if (row instanceof HTMLElement) void row.offsetWidth;
   row.classList.add("is-jumped");
   setTimeout(() => row.classList.remove("is-jumped"), 1800);
 }
 
 async function searchDiscoGlobal() {
-  const q = (document.getElementById("disco-global-query")?.value || "").trim();
+  const q = (getInput("disco-global-query")?.value || "").trim();
   if (!q) {
     showDiscoLibSub("playlists");
     return;
@@ -6332,7 +6272,7 @@ async function searchDiscoGlobal() {
       if (listEl) listEl.innerHTML = `<div class="muted" style="padding:8px;font-size:13px">No results</div>`;
       return;
     }
-    listEl.innerHTML = tracks
+    if (listEl) listEl.innerHTML = tracks
       .map(
         (t, idx) => `
         <div class="sp-track-row" role="button" tabindex="0" onclick="playSingleTrack('${escapeHtml(t.uri)}')">
@@ -6415,6 +6355,7 @@ function extractCoverColors(artUrl) {
         c.width = 16;
         c.height = 16;
         const ctx = c.getContext("2d");
+        if (!ctx) return;
         ctx.drawImage(img, 0, 0, 16, 16);
         const data = ctx.getImageData(0, 0, 16, 16).data;
 
@@ -6503,11 +6444,11 @@ function syncDiscoScreen(force = false) {
 
   [
     [artEl, fbEl],
-    [document.getElementById("disco-port-art"), document.getElementById("disco-port-art-fallback")],
+    [getImg("disco-port-art"), document.getElementById("disco-port-art-fallback")],
   ].forEach(([imgEl, fallbackEl]) => {
     if (!imgEl || !fallbackEl) return;
     if (sp.album_art) {
-      imgEl.src = sp.album_art;
+      if (imgEl instanceof HTMLImageElement) imgEl.src = sp.album_art;
       imgEl.style.display = "block";
       fallbackEl.style.display = "none";
     } else {
@@ -6536,10 +6477,10 @@ function syncDiscoScreen(force = false) {
   }
 
   if (typeof sp.volume_percent === "number" && !discoVolumeDragging) {
-    const volEl = document.getElementById("disco-volume");
+    const volEl = getInput("disco-volume");
     const volVal = document.getElementById("disco-volume-val");
     if (volEl) {
-      volEl.value = sp.volume_percent;
+      volEl.value = String(sp.volume_percent);
       volEl.style.setProperty("--pct", `${sp.volume_percent}%`);
     }
     if (volVal) volVal.textContent = `${sp.volume_percent}%`;
@@ -6630,7 +6571,7 @@ function updateActiveKaraokeLine(posMs) {
   if (activeIdx === discoLastActiveIdx) return;
   discoLastActiveIdx = activeIdx;
 
-  const lines = document.querySelectorAll("#disco-lyrics-box .disco-lyric-line");
+  const lines = qsa("#disco-lyrics-box .disco-lyric-line");
   lines.forEach((el, idx) => {
     el.classList.toggle("active", idx === activeIdx);
     el.classList.toggle("past", idx < activeIdx);
@@ -6650,6 +6591,7 @@ async function seekDiscoTo(ms) {
   setTimeout(loadSpotifyStatus, 350);
 }
 
+/** @type {any[]} */
 let discoQueueKeys = [];
 
 async function loadDiscoQueue() {
@@ -6807,12 +6749,12 @@ async function onDiscoVolumeCommit(input) {
 }
 
 async function toggleDiscoMute() {
-  const slider = document.getElementById("disco-volume");
+  const slider = getInput("disco-volume");
   const current = slider ? Number(slider.value) : (liveData.spotify?.volume_percent ?? 50);
   if (current > 0) discoLastVolume = current;
   const next = current > 0 ? 0 : Math.max(10, discoLastVolume || 50);
   if (slider) {
-    slider.value = next;
+    slider.value = String(next);
     slider.style.setProperty("--pct", `${next}%`);
   }
   if (liveData.spotify) liveData.spotify.volume_percent = next;
@@ -6893,20 +6835,15 @@ document.addEventListener("click", (ev) => {
   const menu = document.getElementById("disco-device-menu");
   if (menu && menu.style.display !== "none") menu.style.display = "none";
   const jumpMenu = document.getElementById("disco-pl-jump-menu");
-  if (jumpMenu && jumpMenu.style.display !== "none" && !ev.target.closest(".disco-jump-wrap")) {
+  if (jumpMenu && jumpMenu.style.display !== "none" && (!(ev.target instanceof Element) || !ev.target.closest(".disco-jump-wrap"))) {
     jumpMenu.style.display = "none";
   }
 });
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+// escapeHtml imported from ./js/utils.js
 
 // --- Server-Sent Events (SSE) ---
+/** @type {EventSource | null} */
 let eventSource = null;
 function startEventStream() {
   if (typeof EventSource === "undefined") return;
@@ -6931,7 +6868,7 @@ function startEventStream() {
 
 function initAmbientPointerAura() {
   const home = document.getElementById("screen-home");
-  const mesh = home?.querySelector(".ambient-mesh");
+  const mesh = home ? qs(".ambient-mesh", home) : null;
   if (!home || !mesh) return;
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
@@ -6950,7 +6887,7 @@ function initAmbientPointerAura() {
       const hr = home.getBoundingClientRect();
       mesh.style.setProperty("--mx", `${clientX - hr.left}px`);
       mesh.style.setProperty("--my", `${clientY - hr.top}px`);
-      const tiles = document.querySelectorAll("#widget-grid .widget-tile");
+      const tiles = qsa("#widget-grid .widget-tile");
       for (const tile of tiles) {
         const tr = tile.getBoundingClientRect();
         tile.style.setProperty("--wx", `${clientX - tr.left}px`);
@@ -6966,43 +6903,6 @@ function initAmbientPointerAura() {
 }
 
 // --- Server Config Sync (~/.mm-dashboard/config.json) ---
-let suppressConfigSync = false;
-let pendingConfigPatch = {};
-let configSyncTimer = null;
-
-function scheduleConfigPatch(key, value) {
-  if (suppressConfigSync || !key || !key.startsWith("mm_")) return;
-  pendingConfigPatch[key] = value;
-  clearTimeout(configSyncTimer);
-  configSyncTimer = setTimeout(flushConfigPatch, 300);
-}
-
-async function flushConfigPatch() {
-  const patch = pendingConfigPatch;
-  pendingConfigPatch = {};
-  if (!Object.keys(patch).length) return;
-  try {
-    await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-  } catch (e) {}
-}
-
-(function hookLocalStorageSync() {
-  const origSet = Storage.prototype.setItem;
-  const origRemove = Storage.prototype.removeItem;
-  Storage.prototype.setItem = function (key, value) {
-    origSet.call(this, key, value);
-    if (this === window.localStorage) scheduleConfigPatch(key, String(value));
-  };
-  Storage.prototype.removeItem = function (key) {
-    origRemove.call(this, key);
-    if (this === window.localStorage) scheduleConfigPatch(key, null);
-  };
-})();
-
 async function hydrateConfigFromServer() {
   try {
     const res = await fetch("/api/config");
@@ -7027,14 +6927,14 @@ async function hydrateConfigFromServer() {
       return;
     }
 
-    suppressConfigSync = true;
+    setSuppressConfigSync(true);
     try {
       for (const [k, v] of entries) {
         if (v == null) localStorage.removeItem(k);
         else localStorage.setItem(k, String(v));
       }
     } finally {
-      suppressConfigSync = false;
+      setSuppressConfigSync(false);
     }
 
     // Re-apply hydrated state
@@ -7061,9 +6961,46 @@ async function hydrateConfigFromServer() {
 }
 
 // --- Init ---
+registerWidgetRefresher(refreshWidgetsOfType);
 renderGrid();
 initAmbientPointerAura();
 hydrateConfigFromServer();
+
+// Expose handlers used by inline HTML / template event attributes in ES module mode
+Object.assign(window, {
+  cycleTheme, toggleOrientation, toggleEditMode, resetPreset, clearWidgets,
+  openModal, closeModal, showScreen,
+  loadWeather, openWeatherModal, openLocationPicker, toggleLocationDrawer,
+  onLocationSearchInput, selectLocationFromEl, selectLocation, useBrowserLocation,
+  loadCommute, openCommuteModal, setCommuteModalTab, refreshCommuteWidget,
+  onCommuteSearchInput, onCommuteOriginInput, resetCommuteOrigin,
+  addCommuteDestinationFromEl, removeCommuteDestination, renameCommuteDestination,
+  setCommuteOriginFromEl, setCommuteIdleMode, applyCommuteCurvePreset,
+  onTomTomKeyInput, saveTomTomKey, clearTomTomKey, toggleTomTomKeyReveal,
+  openCalendarModal, setCalendarModalTab, syncCalendarNow, saveCalendarIcsUrls,
+  refreshCalendarAndFlights, shiftCalendarMonth, jumpCalendarToday, selectCalendarDay,
+  addTrackedFlight, removeTrackedFlight, renameTrackedFlight,
+  openNetworkModal, runNetworkTest, loadNetworkStatus,
+  placeSelectedWidget, removeWidget, toggleWidgetActionDock, refreshWidgetWithSpin,
+  setPolestarMorphMode, setSpotifyMorphMode, cyclePolestarMorphMode, cycleSpotifyMorphMode,
+  openPolestarModal, refreshPolestar, connectPolestar, disconnectPolestar,
+  setPolestarColor, resetPolestarView, setPolestarThreshold, openPolestarMapModal,
+  togglePolestarScenePane, setPolestarSceneWeather, setPolestarSceneSky,
+  setPolestarSceneLights, setPolestarSceneSlider, resetPolestarScene,
+  onPolestarMapWheel, startPolestarMapPan, polestarMapTileFallback,
+  openDiscoMode, connectSpotify, reconnectSpotify, spotifyControl,
+  onSpotifyScrubInput, onSpotifyScrubCommit, setDiscoView, showDiscoLibSub,
+  toggleDiscoPlay, toggleDiscoShuffle, cycleDiscoRepeat, toggleDiscoLike,
+  toggleDiscoMute, toggleDiscoDevices, transferDiscoDevice,
+  onDiscoVolumeInput, onDiscoVolumeCommit, seekDiscoTo, nudgeLyricsOffset,
+  onDiscoPlaylistJumpInput, onDiscoPlaylistJumpKey,
+  renderSpotifyPlaylists, renderPlaylistTracks, playSelectedPlaylist,
+  openDiscoPlaylist, selectSpotifyPlaylist, playSingleTrack, playSpotifyTrackAt, jumpToDiscoPlaylistTrack,
+  openBambuModal, discoverBambu, connectBambu, toggleBambuLight, toggleBambuPauseResume,
+  armBambuStop, cancelBambuStop, confirmBambuStop, confirmBambuPrint,
+  openBambuCloudModal, submitBambuCloudLogin, saveBambuCloudToken, logoutBambuCloud,
+  setModelSource, setPrintablesGridSize, quickSearch, selectMakerWorldCategory,
+});
 loadWeather();
 loadPihole();
 loadWifiQr();
