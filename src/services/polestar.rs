@@ -676,7 +676,7 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
     };
     if charging_status == "Parked" || charging_status == "Connected" {
         if charger_connected == Some(true) {
-            charging_status = "Plugged In".into();
+            charging_status = "Complete".into();
         } else if charger_connected == Some(false) {
             charging_status = "Unplugged".into();
         }

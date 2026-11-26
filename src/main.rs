@@ -1161,6 +1161,75 @@ fn spawn_sse_broadcaster(st: AppState) {
     });
 }
 
+async fn api_config_get() -> Json<serde_json::Value> {
+    let val = tokio::task::spawn_blocking(read_dashboard_config)
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    Json(val)
+}
+
+async fn api_config_post(Json(patch): Json<serde_json::Value>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || merge_dashboard_config(patch)).await {
+        Ok(Ok(cfg)) => (StatusCode::OK, Json(cfg)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+fn dashboard_config_path() -> std::path::PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        let dir = std::path::PathBuf::from(home).join(".mm-dashboard");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join("config.json");
+    }
+    std::path::PathBuf::from(".mm-dashboard-config.json")
+}
+
+fn read_dashboard_config() -> serde_json::Value {
+    let path = dashboard_config_path();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return serde_json::json!({});
+    };
+    match serde_json::from_str::<serde_json::Value>(&raw) {
+        Ok(v) if v.is_object() => v,
+        _ => serde_json::json!({}),
+    }
+}
+
+fn merge_dashboard_config(patch: serde_json::Value) -> Result<serde_json::Value, String> {
+    let Some(patch_obj) = patch.as_object() else {
+        return Err("Config payload must be a JSON object".into());
+    };
+    let mut current = read_dashboard_config();
+    let Some(obj) = current.as_object_mut() else {
+        return Err("Stored config is not a JSON object".into());
+    };
+    for (k, v) in patch_obj {
+        if v.is_null() {
+            obj.remove(k);
+        } else {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    let path = dashboard_config_path();
+    let json = serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(current)
+}
+
 #[tokio::main]
 async fn main() {
     let bambu_state = Arc::new(RwLock::new(services::bambu::BambuState::default()));
@@ -1204,6 +1273,7 @@ async fn main() {
     spawn_sse_broadcaster(state.clone());
 
     let app = Router::new()
+        .route("/api/config", get(api_config_get).post(api_config_post))
         .route("/api/events", get(api_events))
         .route("/api/weather", get(api_weather))
         .route("/api/location/search", get(api_location_search))

@@ -2871,10 +2871,39 @@ html[data-orientation="portrait"] .widget-grid {
 
 /* Widget Micro-Visualizations */
 .polestar-stage {
+  position: relative;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   background: radial-gradient(ellipse at 50% 78%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 72%);
+}
+.polestar-3d-reset-btn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.35;
+  cursor: pointer;
+  z-index: 3;
+  transition: opacity 0.2s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.polestar-stage:hover .polestar-3d-reset-btn {
+  opacity: 0.85;
+}
+.polestar-3d-reset-btn:hover {
+  opacity: 1 !important;
+  color: var(--text);
+  border-color: var(--accent);
 }
 .soc-bar-track {
   width: 100%;
@@ -5331,9 +5360,124 @@ html[data-orientation="portrait"] .disco-lyric-line {
   border-color: var(--accent);
   color: var(--text);
 }
-.widget-refresh-btn.spinning {
+.widget-refresh-btn.spinning,
+.widget-action-btn.spinning svg {
   animation: spin360 0.7s linear infinite;
 }
 @keyframes spin360 {
   to { transform: rotate(360deg); }
+}
+
+/* ============================================================
+   Unified Slide-Out Widget Action Pill
+   ============================================================ */
+.widget-action-dock {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  z-index: 6;
+}
+.widget-action-pill {
+  position: absolute;
+  right: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 1px;
+  gap: 2px;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.widget-action-dock:hover .widget-action-pill,
+.widget-action-dock.is-open .widget-action-pill {
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+}
+.widget-action-tray {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transform: translateX(4px);
+  transition: max-width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.16s ease,
+              transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.widget-action-dock:hover .widget-action-tray,
+.widget-action-dock.is-open .widget-action-tray {
+  max-width: 190px;
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+.widget-action-morph-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 3px;
+  border-right: 1px solid var(--border);
+  margin-right: 1px;
+}
+.widget-action-btn {
+  width: 20px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.widget-action-btn:hover {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+}
+.widget-action-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+.widget-action-btn.is-active.mode-auto {
+  background: rgba(29, 185, 84, 0.2);
+  color: #4ade80;
+}
+.widget-action-trigger {
+  width: 20px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  opacity: 0.35;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.2s ease, color 0.15s ease, transform 0.2s ease;
+}
+.widget-tile:hover .widget-action-trigger {
+  opacity: 0.7;
+}
+.widget-action-dock:hover .widget-action-trigger,
+.widget-action-dock.is-open .widget-action-trigger {
+  opacity: 1;
+  color: var(--text);
+  transform: rotate(90deg);
 }

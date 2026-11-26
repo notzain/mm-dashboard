@@ -2153,35 +2153,105 @@ let spotifyMorphGraceTimer = null;
 let spotifyMorphGraceSec = 0;
 const SPOTIFY_MORPH_GRACE_TOTAL = 10;
 
-function cycleSpotifyMorphMode() {
-  const order = ["minimized", "maximized", "auto"];
-  const next = order[(order.indexOf(spotifyMorphMode) + 1) % order.length];
-  spotifyMorphMode = next;
-  localStorage.setItem("mm_spotify_morph_mode", next);
+function setSpotifyMorphMode(mode) {
+  if (!["minimized", "maximized", "auto"].includes(mode)) return;
+  spotifyMorphMode = mode;
+  localStorage.setItem("mm_spotify_morph_mode", mode);
   evaluateSpotifyMorph(liveData.spotify);
   refreshWidgetsOfType("spotify");
 }
 
+function cycleSpotifyMorphMode() {
+  const order = ["minimized", "maximized", "auto"];
+  setSpotifyMorphMode(order[(order.indexOf(spotifyMorphMode) + 1) % order.length]);
+}
+
+const WIDGET_MORPH_META = {
+  minimized: {
+    title: "Minimized (normal grid)",
+    icon: `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="8" x2="14" y2="8"/></svg>`,
+  },
+  maximized: {
+    title: "Maximized (expanded stage)",
+    icon: `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="7" y1="2.5" x2="7" y2="13.5"/></svg>`,
+  },
+  auto: {
+    title: "Auto (expands on trigger)",
+    icon: `<svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5l1.45 3.85L13.3 6.8l-3.85 1.45L8 12.1 6.55 8.25 2.7 6.8l3.85-1.45L8 1.5zm4.5 8.5l.75 1.95 1.95.75-1.95.75-.75 1.95-.75-1.95-1.95-.75 1.95-.75.75-1.95z"/></svg>`,
+  },
+};
+
 function renderMorphModeBtn(mode, handlerName) {
-  const meta = {
-    minimized: {
-      title: "Layout: Minimized (normal grid) — click to switch",
-      icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="8" x2="14" y2="8"/></svg>`,
-    },
-    maximized: {
-      title: "Layout: Maximized (expanded stage) — click to switch",
-      icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="7" y1="2.5" x2="7" y2="13.5"/></svg>`,
-    },
-    auto: {
-      title: "Layout: Auto (expands on trigger) — click to switch",
-      icon: `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5l1.45 3.85L13.3 6.8l-3.85 1.45L8 12.1 6.55 8.25 2.7 6.8l3.85-1.45L8 1.5zm4.5 8.5l.75 1.95 1.95.75-1.95.75-.75 1.95-.75-1.95-1.95-.75 1.95-.75.75-1.95z"/></svg>`,
-    },
-  }[mode] || { title: "Switch layout mode", icon: "✦" };
+  const meta = WIDGET_MORPH_META[mode] || { title: "Switch layout mode", icon: "✦" };
   return `<button type="button" class="chip sp-morph-mode-btn mode-${mode}" title="${meta.title}" aria-label="${meta.title}" onclick="event.stopPropagation(); ${handlerName}()">${meta.icon}</button>`;
 }
 
 function renderSpotifyMorphModeBtn() {
   return renderMorphModeBtn(spotifyMorphMode, "cycleSpotifyMorphMode");
+}
+
+function toggleWidgetActionDock(btn) {
+  const dock = btn && btn.closest(".widget-action-dock");
+  if (!dock) return;
+  const willOpen = !dock.classList.contains("is-open");
+  document.querySelectorAll(".widget-action-dock.is-open").forEach((d) => {
+    if (d !== dock) d.classList.remove("is-open");
+  });
+  dock.classList.toggle("is-open", willOpen);
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".widget-action-dock")) {
+    document.querySelectorAll(".widget-action-dock.is-open").forEach((d) => d.classList.remove("is-open"));
+  }
+});
+
+async function refreshWidgetWithSpin(btn, fn) {
+  if (btn) btn.classList.add("spinning");
+  try {
+    await fn();
+  } finally {
+    if (btn && btn.isConnected) btn.classList.remove("spinning");
+  }
+}
+
+/**
+ * Render an inconspicuous slide-out action pill for widget headers.
+ * Actions: { kind: "refresh" | "morph" | "expand" | "reset3d", title?, onclick?, mode?, handler? }
+ */
+function renderWidgetActionDock(actions) {
+  if (editMode || !actions || !actions.length) return "";
+  const icons = {
+    refresh: `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67"/><path d="M13.5 2.5v2.75h-2.75"/></svg>`,
+    expand: `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5L9.5 6.5M2.5 13.5l4-4"/></svg>`,
+  };
+  const buttonsHtml = actions
+    .map((a) => {
+      if (a.kind === "morph") {
+        const segBtns = ["minimized", "maximized", "auto"]
+          .map((m) => {
+            const meta = WIDGET_MORPH_META[m];
+            const activeCls = a.mode === m ? ` is-active mode-${m}` : "";
+            return `<button type="button" class="widget-action-btn${activeCls}" title="${escapeHtml(meta.title)}" aria-label="${escapeHtml(meta.title)}" onclick="event.stopPropagation(); ${a.handler}('${m}')">${meta.icon}</button>`;
+          })
+          .join("");
+        return `<div class="widget-action-morph-seg">${segBtns}</div>`;
+      }
+      const icon = icons[a.kind] || "";
+      const title = escapeHtml(a.title || "");
+      return `<button type="button" class="widget-action-btn" title="${title}" aria-label="${title}" onclick="event.stopPropagation(); ${a.onclick}">${icon}</button>`;
+    })
+    .join("");
+  return `
+    <div class="widget-action-dock" onclick="event.stopPropagation()">
+      <div class="widget-action-pill">
+        <div class="widget-action-tray">${buttonsHtml}</div>
+        <button type="button" class="widget-action-trigger" title="Widget actions" aria-label="Widget actions" onclick="event.stopPropagation(); toggleWidgetActionDock(this)">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>
+        </button>
+      </div>
+    </div>
+  `;
 }
 
 let polestarMorphMode = localStorage.getItem("mm_polestar_morph_mode") || "auto";
@@ -2192,13 +2262,17 @@ if (Number.isNaN(polestarLowThreshold) || polestarLowThreshold < 5 || polestarLo
   polestarLowThreshold = 20;
 }
 
-function cyclePolestarMorphMode() {
-  const order = ["minimized", "maximized", "auto"];
-  const next = order[(order.indexOf(polestarMorphMode) + 1) % order.length];
-  polestarMorphMode = next;
-  localStorage.setItem("mm_polestar_morph_mode", next);
+function setPolestarMorphMode(mode) {
+  if (!["minimized", "maximized", "auto"].includes(mode)) return;
+  polestarMorphMode = mode;
+  localStorage.setItem("mm_polestar_morph_mode", mode);
   evaluatePolestarMorph(liveData.polestar);
   refreshWidgetsOfType("polestar");
+}
+
+function cyclePolestarMorphMode() {
+  const order = ["minimized", "maximized", "auto"];
+  setPolestarMorphMode(order[(order.indexOf(polestarMorphMode) + 1) % order.length]);
 }
 
 function setPolestarThreshold(val) {
@@ -2708,7 +2782,7 @@ function renderGrid() {
     populateWidgetContent(tile, w);
     if (editMode) {
       tile.onmousedown = (e) => {
-        if (e.button !== 0 || e.target.closest(".widget-remove, .widget-resize-handle")) return;
+        if (e.button !== 0 || e.target.closest(".widget-remove, .widget-resize-handle, .widget-action-dock")) return;
         e.preventDefault();
         const cell = pointerToGridCell(e.clientX, e.clientY);
         widgetDrag = {
@@ -3673,8 +3747,12 @@ function populateWidgetContent(tile, w) {
     if (wData.frost_risk) {
       warningPills.push(`<span class="weather-pill frost">❄ Frost</span>`);
     }
+    const weatherDock = renderWidgetActionDock([
+      { kind: "expand", title: "Hourly outlook", onclick: "openWeatherModal()" },
+      { kind: "refresh", title: "Refresh weather", onclick: "refreshWidgetWithSpin(this, () => loadWeather())" },
+    ]);
     tile.innerHTML = `
-      ${header("WEATHER", warningPills.join(""))}
+      ${header("WEATHER", `${warningPills.join("")}${weatherDock}`)}
       <div class="w-weather-body">
         <div class="w-weather-temp">${escapeHtml(wData.temp_c || "--°C")}</div>
         <div class="w-weather-meta">
@@ -3690,7 +3768,19 @@ function populateWidgetContent(tile, w) {
     const title = connected && ps.model ? ps.model.toUpperCase() : "POLESTAR 2";
     const socPct = connected && ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : 78;
     const isLowBattery = Boolean(connected && ps.battery_pct != null && socPct <= 20 && ps.charger_connected !== true);
-    const isChargeComplete = Boolean(connected && ps.charging_status === "Complete");
+    const isConnectedDone = Boolean(
+      connected &&
+      ps.charging_status === "Connected" &&
+      ps.charging_power_kw == null &&
+      ps.time_to_full_min == null
+    );
+    const isChargeComplete = Boolean(
+      connected &&
+      (ps.charging_status === "Complete" ||
+        isConnectedDone ||
+        (ps.charger_connected === true &&
+          !["Charging", "Scheduled", "Fault"].includes(ps.charging_status || "")))
+    );
 
     tile.classList.remove("polestar-alert-low", "polestar-alert-complete");
     if (isLowBattery && ps.charging_status !== "Charging") {
@@ -3718,15 +3808,16 @@ function populateWidgetContent(tile, w) {
     let badgeText = "Demo · Connect";
     let badgeClass = "";
     if (connected) {
-      if (ps.charging_status === "Charging" && ps.charging_power_kw) {
-        badgeText = `Charging · ${ps.charging_power_kw} kW`;
-      } else if (ps.charging_status === "Charging" && ps.time_to_full_min) {
-        badgeText = `Charging · Ready at ${formatEtaTime(ps.time_to_full_min)}`;
+      if (ps.charging_status === "Charging") {
+        const parts = ["Charging"];
+        if (ps.charging_power_kw != null) parts.push(`${ps.charging_power_kw} kW`);
+        if (ps.time_to_full_min) parts.push(`Ready at ${formatEtaTime(ps.time_to_full_min)}`);
+        badgeText = parts.join(" · ");
       } else if (isLowBattery) {
         badgeText = "⚠ Low Battery";
         badgeClass = "low";
       } else if (isChargeComplete) {
-        badgeText = "✓ Charge Complete";
+        badgeText = "✓ Charged";
         badgeClass = "complete";
       } else {
         badgeText = ps.charging_status || "Connected";
@@ -3748,12 +3839,17 @@ function populateWidgetContent(tile, w) {
       .join("");
     const socFillClass = isLowBattery ? "low" : isChargeComplete ? "complete" : "";
     const isLowThreshold = Boolean(connected && ps.battery_pct != null && socPct <= polestarLowThreshold);
-    const morphBtnHtml = renderMorphModeBtn(polestarMorphMode, "cyclePolestarMorphMode");
+    const polestarMorphDock = renderWidgetActionDock([
+      { kind: "morph", mode: polestarMorphMode, handler: "setPolestarMorphMode" },
+      { kind: "expand", title: "Polestar Details", onclick: "openPolestarModal()" },
+      { kind: "refresh", title: "Refresh telemetry", onclick: "refreshWidgetWithSpin(this, () => refreshPolestar())" },
+    ]);
+    const polestarNormalDock = polestarMorphDock;
 
     if (polestarMorphActive && !editMode) {
       const stageClass = polestarMorphMode === "maximized" && !isLowThreshold ? "maximized" : "active";
       const odoShort = connected && ps.odometer_km != null ? `${ps.odometer_km.toLocaleString()} km` : "-- km";
-      const plugText = connected ? (ps.charging_status || "Unplugged") : "Demo";
+      const plugText = connected ? (isChargeComplete ? "Charged" : (ps.charging_status || "Unplugged")) : "Demo";
       const locShort = connected && ps.location_address ? ps.location_address : currentCityName();
       const topStripHtml = `
         <div class="car-strip-head">
@@ -3767,8 +3863,7 @@ function populateWidgetContent(tile, w) {
             <span class="muted" style="font-size:11px">${escapeHtml(odoShort)}</span>
             <span class="muted" style="font-size:11px">·</span>
             <span class="muted car-strip-loc" title="${escapeHtml(locShort)}">${escapeHtml(locShort)}</span>
-            ${morphBtnHtml}
-            <button class="chip sp-expand-btn" title="Polestar Details" onclick="event.stopPropagation(); openPolestarModal()">⤢</button>
+            ${polestarMorphDock}
           </div>
         </div>
         <div class="soc-bar-track" style="height:4px;margin:0"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
@@ -3799,10 +3894,10 @@ function populateWidgetContent(tile, w) {
     }
 
     tile.innerHTML = `
-      ${header(title, `${morphBtnHtml}<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button><button class="widget-remove" title="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button>`)}
+      ${header(title, `<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button>${polestarNormalDock}`)}
       <div class="polestar-body">
         <div class="polestar-visual">
-          <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas></div>
+          <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas><button type="button" class="polestar-3d-reset-btn" title="Reset 3D view" aria-label="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button></div>
           <div class="polestar-colors">
             <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
             <div class="swatches">${swatches}</div>
@@ -3875,6 +3970,12 @@ function populateWidgetContent(tile, w) {
         `
         : "";
 
+      const spotifyDock = renderWidgetActionDock([
+        { kind: "morph", mode: spotifyMorphMode, handler: "setSpotifyMorphMode" },
+        { kind: "expand", title: "Full Spotify View", onclick: "openDiscoMode()" },
+        { kind: "refresh", title: "Refresh Spotify", onclick: "refreshWidgetWithSpin(this, () => loadSpotifyStatus())" },
+      ]);
+
       if (spotifyMorphActive) {
         const artHtml = hasTrack && sp.album_art
           ? `<img class="spotify-morph-art" src="${sp.album_art}" alt="" />`
@@ -3889,8 +3990,7 @@ function populateWidgetContent(tile, w) {
               <div class="spotify-morph-top">
                 <span class="sp-device-pill">● ${escapeHtml(sp.device_name || "Spotify Connect")}</span>
                 <div style="display:flex;align-items:center;gap:6px">
-                  ${renderSpotifyMorphModeBtn()}
-                  <button class="chip sp-expand-btn" title="Full Spotify View" aria-label="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>
+                  ${spotifyDock}
                 </div>
               </div>
               <div class="spotify-morph-hero">
@@ -3948,8 +4048,7 @@ function populateWidgetContent(tile, w) {
             ${deviceBadge}
           </div>
           <div class="spotify-head-right">
-            ${renderSpotifyMorphModeBtn()}
-            <button class="chip sp-expand-btn" title="Full Spotify View" onclick="event.stopPropagation(); openDiscoMode()">⤢</button>
+            ${spotifyDock}
             ${removeBtn}
           </div>
         </div>
@@ -4117,9 +4216,14 @@ function populateWidgetContent(tile, w) {
       `;
     };
 
+    const calendarDock = renderWidgetActionDock([
+      { kind: "expand", title: "Calendar details", onclick: "openCalendarModal()" },
+      { kind: "refresh", title: "Refresh calendar & flights", onclick: "refreshWidgetWithSpin(this, () => Promise.all([loadCalendar(true), loadFlights(true)]))" },
+    ]);
+
     if (isFullStrip && pinned) {
       tile.innerHTML = `
-        ${header("CALENDAR", badgeHtml)}
+        ${header("CALENDAR", `${badgeHtml}${calendarDock}`)}
         <div style="display:grid;grid-template-columns:4fr 4fr 4fr;gap:12px;align-items:center;flex:1;min-height:0">
           ${renderFlightAccent(pinned, false)}
           <div style="border-left:1px solid var(--border);padding-left:10px">
@@ -4134,7 +4238,7 @@ function populateWidgetContent(tile, w) {
       `;
     } else {
       tile.innerHTML = `
-        ${header("CALENDAR", badgeHtml)}
+        ${header("CALENDAR", `${badgeHtml}${calendarDock}`)}
         ${renderFlightAccent(pinned, isCompact)}
         <div class="cal-widget-agenda">
           ${agendaBody(pinned ? 2 : 3, 2, isCompact)}
@@ -4193,8 +4297,12 @@ function populateWidgetContent(tile, w) {
         </div>
       `;
     };
+    const commuteDock = renderWidgetActionDock([
+      { kind: "expand", title: "Edit routes", onclick: "openCommuteModal()" },
+      { kind: "refresh", title: "Refresh routes", onclick: "refreshCommuteWidget(this)" },
+    ]);
     tile.innerHTML = `
-      ${header("COMMUTE", `<button type="button" class="widget-refresh-btn" title="Refresh routes" aria-label="Refresh routes" onclick="event.stopPropagation(); refreshCommuteWidget(this)">↻</button>`)}
+      ${header("COMMUTE", commuteDock)}
       ${
         primary
           ? `
@@ -4226,8 +4334,12 @@ function populateWidgetContent(tile, w) {
     tile.onclick = () => { if (!editMode) openNetworkModal(); };
     const n = liveData.network || {};
     const statusCls = n.status === "Healthy" ? "complete" : n.status === "Offline" || n.status === "Degraded" ? "low" : "";
+    const networkDock = renderWidgetActionDock([
+      { kind: "expand", title: "Network details", onclick: "openNetworkModal()" },
+      { kind: "refresh", title: "Refresh network status", onclick: "refreshWidgetWithSpin(this, () => loadNetworkStatus())" },
+    ]);
     tile.innerHTML = `
-      ${header("NETWORK SPEED", `<span class="charge-badge ${statusCls}" style="font-size:10px">${escapeHtml(n.status || "Idle")}</span>`)}
+      ${header("NETWORK SPEED", `<span class="charge-badge ${statusCls}" style="font-size:10px">${escapeHtml(n.status || "Idle")}</span>${networkDock}`)}
       <div class="net-body">
         <div class="net-hero">
           <div class="commute-big">${n.download_mbps != null ? n.download_mbps : "--"}<span class="commute-unit">Mbps</span></div>
@@ -6853,9 +6965,105 @@ function initAmbientPointerAura() {
   });
 }
 
+// --- Server Config Sync (~/.mm-dashboard/config.json) ---
+let suppressConfigSync = false;
+let pendingConfigPatch = {};
+let configSyncTimer = null;
+
+function scheduleConfigPatch(key, value) {
+  if (suppressConfigSync || !key || !key.startsWith("mm_")) return;
+  pendingConfigPatch[key] = value;
+  clearTimeout(configSyncTimer);
+  configSyncTimer = setTimeout(flushConfigPatch, 300);
+}
+
+async function flushConfigPatch() {
+  const patch = pendingConfigPatch;
+  pendingConfigPatch = {};
+  if (!Object.keys(patch).length) return;
+  try {
+    await fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+  } catch (e) {}
+}
+
+(function hookLocalStorageSync() {
+  const origSet = Storage.prototype.setItem;
+  const origRemove = Storage.prototype.removeItem;
+  Storage.prototype.setItem = function (key, value) {
+    origSet.call(this, key, value);
+    if (this === window.localStorage) scheduleConfigPatch(key, String(value));
+  };
+  Storage.prototype.removeItem = function (key) {
+    origRemove.call(this, key);
+    if (this === window.localStorage) scheduleConfigPatch(key, null);
+  };
+})();
+
+async function hydrateConfigFromServer() {
+  try {
+    const res = await fetch("/api/config");
+    if (!res.ok) return;
+    const cfg = await res.json();
+    if (!cfg || typeof cfg !== "object") return;
+    const entries = Object.entries(cfg).filter(([k]) => k.startsWith("mm_"));
+    if (!entries.length) {
+      // Back up any existing localStorage mm_* keys to server on first run
+      const initialPatch = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("mm_")) initialPatch[k] = localStorage.getItem(k);
+      }
+      if (Object.keys(initialPatch).length) {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(initialPatch),
+        });
+      }
+      return;
+    }
+
+    suppressConfigSync = true;
+    try {
+      for (const [k, v] of entries) {
+        if (v == null) localStorage.removeItem(k);
+        else localStorage.setItem(k, String(v));
+      }
+    } finally {
+      suppressConfigSync = false;
+    }
+
+    // Re-apply hydrated state
+    themeIdx = Math.max(0, THEMES.indexOf(localStorage.getItem("mm_theme") || "midnight"));
+    applyTheme();
+    orientationMode = localStorage.getItem("mm_orientation") || "landscape";
+    applyOrientation();
+    widgetsByMode = { landscape: null, portrait: null };
+    spotifyMorphMode = localStorage.getItem("mm_spotify_morph_mode") || "auto";
+    if (!["minimized", "maximized", "auto"].includes(spotifyMorphMode)) spotifyMorphMode = "auto";
+    polestarMorphMode = localStorage.getItem("mm_polestar_morph_mode") || "auto";
+    if (!["minimized", "maximized", "auto"].includes(polestarMorphMode)) polestarMorphMode = "auto";
+    polestarLowThreshold = Number(localStorage.getItem("mm_polestar_threshold") || 20);
+    if (Number.isNaN(polestarLowThreshold) || polestarLowThreshold < 5 || polestarLowThreshold > 50) {
+      polestarLowThreshold = 20;
+    }
+    liveData.polestarColor = localStorage.getItem("mm_polestar_color") || "Thunder";
+    renderGrid();
+    loadWeather();
+    loadCommute();
+    loadCalendar(false);
+    loadFlights(false);
+  } catch (e) {}
+}
+
 // --- Init ---
 renderGrid();
 initAmbientPointerAura();
+hydrateConfigFromServer();
 loadWeather();
 loadPihole();
 loadWifiQr();
