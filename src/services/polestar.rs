@@ -615,7 +615,7 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
     };
     let exterior_color = None;
 
-    let telematics_v2_query = "query CarTelematicsV2($vins: [String!]!) { carTelematicsV2(vins: $vins) { battery { vin batteryChargeLevelPercentage chargingStatusV2 chargerConnectionStatus estimatedChargingTimeToFullMinutes estimatedDistanceToEmptyKm averageEnergyConsumptionKwhPer100Km } odometer { vin odometerMeters } health { daysToService distanceToServiceKm serviceWarning brakeFluidLevelWarning engineCoolantLevelWarning oilLevelWarning } } }";
+    let telematics_v2_query = "query CarTelematicsV2($vins: [String!]!) { carTelematicsV2(vins: $vins) { battery { vin batteryChargeLevelPercentage chargingStatusV2 estimatedChargingTimeToFullMinutes estimatedDistanceToEmptyKm } odometer { vin odometerMeters } health { daysToService distanceToServiceKm serviceWarning brakeFluidLevelWarning engineCoolantLevelWarning oilLevelWarning } } }";
     let telematics_min_query = "query CarTelematicsV2($vins: [String!]!) { carTelematicsV2(vins: $vins) { battery { vin batteryChargeLevelPercentage estimatedChargingTimeToFullMinutes estimatedDistanceToEmptyKm } odometer { vin odometerMeters } } }";
 
     let tele_val = match graphql_query(

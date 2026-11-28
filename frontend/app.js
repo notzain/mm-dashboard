@@ -3650,17 +3650,10 @@ function populateWidgetContent(tile, w) {
     const connected = ps && ps.connected;
     const title = connected && ps.model ? ps.model.toUpperCase() : "POLESTAR 2";
     const socPct = connected && ps.battery_pct != null ? Math.max(0, Math.min(100, Number(ps.battery_pct))) : 78;
-    const isLowBattery = Boolean(connected && ps.battery_pct != null && socPct <= 20 && ps.charger_connected !== true);
-    const isConnectedDone = Boolean(
-      connected &&
-      ps.charging_status === "Connected" &&
-      ps.charging_power_kw == null &&
-      ps.time_to_full_min == null
-    );
+    const isLowBattery = Boolean(connected && ps && ps.battery_pct != null && socPct <= 20 && ps.charger_connected !== true);
     const isChargeComplete = Boolean(
-      connected &&
+      connected && ps &&
       (ps.charging_status === "Complete" ||
-        isConnectedDone ||
         (ps.charger_connected === true &&
           !["Charging", "Scheduled", "Fault"].includes(ps.charging_status || "")))
     );
