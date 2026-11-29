@@ -7,7 +7,15 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+static IS_DIMMED: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when the kiosk dimmer currently has the screen dimmed.
+pub fn is_dimmed() -> bool {
+    IS_DIMMED.load(Ordering::Relaxed)
+}
 
 const FRAME_W: usize = 160;
 const FRAME_H: usize = 120;
@@ -61,7 +69,10 @@ impl Drop for ChildGuard {
 }
 
 /// Start the background Linux kiosk motion-detection and dimming loop.
-pub fn start() {
+pub fn start<F>(on_dim_change: F)
+where
+    F: Fn(bool) + Send + 'static,
+{
     if matches!(
         std::env::var("MM_KIOSK_DISABLED").as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE")
@@ -73,10 +84,13 @@ pub fn start() {
     let cfg = KioskConfig::from_env();
     let _ = std::thread::Builder::new()
         .name("kiosk-dimmer".into())
-        .spawn(move || run_loop(cfg));
+        .spawn(move || run_loop(cfg, on_dim_change));
 }
 
-fn run_loop(cfg: KioskConfig) {
+fn run_loop<F>(cfg: KioskConfig, on_dim_change: F)
+where
+    F: Fn(bool),
+{
     println!(
         "[kiosk] motion dimmer active (device={}, idle={}s, active={}%, dim={}%, threshold={})",
         cfg.device,
@@ -90,7 +104,9 @@ fn run_loop(cfg: KioskConfig) {
     let mut last_motion = Instant::now();
     let mut warn_logged = false;
 
+    IS_DIMMED.store(false, Ordering::Relaxed);
     set_brightness_pct(cfg.active_pct, &mut warn_logged);
+    on_dim_change(false);
 
     loop {
         match spawn_ffmpeg(&cfg) {
@@ -122,10 +138,14 @@ fn run_loop(cfg: KioskConfig) {
                         if is_dimmed {
                             set_brightness_pct(cfg.active_pct, &mut warn_logged);
                             is_dimmed = false;
+                            IS_DIMMED.store(false, Ordering::Relaxed);
+                            on_dim_change(false);
                         }
                     } else if !is_dimmed && last_motion.elapsed() >= cfg.idle_timeout {
                         set_brightness_pct(cfg.dim_pct, &mut warn_logged);
                         is_dimmed = true;
+                        IS_DIMMED.store(true, Ordering::Relaxed);
+                        on_dim_change(true);
                     }
                 }
             }

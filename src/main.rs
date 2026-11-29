@@ -1161,6 +1161,17 @@ fn spawn_sse_broadcaster(st: AppState) {
     });
 }
 
+fn kiosk_is_dimmed() -> bool {
+    #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+    {
+        services::kiosk_dimmer::is_dimmed()
+    }
+    #[cfg(not(all(target_os = "linux", feature = "linux-kiosk")))]
+    {
+        false
+    }
+}
+
 async fn api_version() -> Json<serde_json::Value> {
     static BOOT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let boot_id = BOOT_ID.get_or_init(|| {
@@ -1170,7 +1181,7 @@ async fn api_version() -> Json<serde_json::Value> {
             .unwrap_or(0);
         format!("{}-{nanos}", std::process::id())
     });
-    Json(serde_json::json!({ "boot_id": boot_id }))
+    Json(serde_json::json!({ "boot_id": boot_id, "dimmed": kiosk_is_dimmed() }))
 }
 
 async fn api_config_get() -> Json<serde_json::Value> {
@@ -1354,7 +1365,13 @@ async fn main() {
 
     #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
     {
-        services::kiosk_dimmer::start();
+        let events_tx_kiosk = events_tx.clone();
+        services::kiosk_dimmer::start(move |dimmed| {
+            let _ = events_tx_kiosk.send(SseMessage {
+                event: "kiosk",
+                data: serde_json::json!({ "dimmed": dimmed }).to_string(),
+            });
+        });
         services::self_update::start();
     }
 

@@ -6857,6 +6857,14 @@ function startEventStream() {
   eventSource.addEventListener("network", (e) => {
     try { applyNetworkStatus(JSON.parse(e.data)); } catch (_) {}
   });
+  eventSource.addEventListener("kiosk", (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (typeof data.dimmed === "boolean") {
+        window.__mmScreenDimmed = data.dimmed;
+      }
+    } catch (_) {}
+  });
 }
 
 function initAmbientPointerAura() {
@@ -7027,12 +7035,19 @@ if (new URLSearchParams(window.location.search).get("lowpower") === "1") {
 
 // Auto-reload when the backend restarts with a new build
 let knownServerBootId = null;
+window.__mmScreenDimmed = false;
+window.addEventListener("pointerdown", () => {
+  window.__mmScreenDimmed = false;
+}, { passive: true });
 async function checkServerVersion() {
   try {
     const res = await fetch("/api/version", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     if (!data || !data.boot_id) return;
+    if (typeof data.dimmed === "boolean") {
+      window.__mmScreenDimmed = data.dimmed;
+    }
     if (knownServerBootId && knownServerBootId !== data.boot_id) {
       window.location.reload();
       return;
