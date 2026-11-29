@@ -7020,6 +7020,11 @@ setInterval(() => {
   loadCalendar(false);
 }, 600000);
 
+// Optional low-power kiosk mode (?lowpower=1) to disable heavy blurs & ambient animations
+if (new URLSearchParams(window.location.search).get("lowpower") === "1") {
+  document.documentElement.classList.add("low-power");
+}
+
 // Auto-reload when the backend restarts with a new build
 let knownServerBootId = null;
 async function checkServerVersion() {

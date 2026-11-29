@@ -142,19 +142,25 @@ fn run_loop(cfg: KioskConfig) {
 }
 
 fn spawn_ffmpeg(cfg: &KioskConfig) -> std::io::Result<Child> {
+    let fps_str = cfg.fps.to_string();
+    let vf = format!("fps={fps_str},scale={FRAME_W}:{FRAME_H}");
     Command::new("ffmpeg")
         .args([
             "-hide_banner",
             "-loglevel",
             "error",
+            "-threads",
+            "1",
             "-f",
             "v4l2",
             "-video_size",
             &format!("{FRAME_W}x{FRAME_H}"),
             "-framerate",
-            &cfg.fps.to_string(),
+            &fps_str,
             "-i",
             &cfg.device,
+            "-vf",
+            &vf,
             "-f",
             "rawvideo",
             "-pix_fmt",

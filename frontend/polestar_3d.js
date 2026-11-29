@@ -76,6 +76,7 @@ class Polestar3DViewer {
     this.pitch = 0.26;
     const isDriving = this.env.lights === "driving" || (this.env.lights !== "off" && this.env.driving);
     this.camDist = isDriving ? 6.1 : 5.1;
+    this._lastInteractAt = performance.now();
   }
 
   _bindEvents() {
@@ -135,6 +136,7 @@ class Polestar3DViewer {
         if (dist != null && lastPinchDist != null) {
           this.userZoomed = true;
           this.camDist = Math.max(2.8, Math.min(8.5, this.camDist - (dist - lastPinchDist) * 0.015));
+          this._lastInteractAt = performance.now();
         }
         lastPinchDist = dist;
         return;
@@ -147,6 +149,7 @@ class Polestar3DViewer {
       this.lastY = e.clientY;
       this.yaw += dx * 0.012;
       this.pitch = Math.max(-0.2, Math.min(1.4, this.pitch + dy * 0.01));
+      this._lastInteractAt = performance.now();
     });
 
     this.canvas.addEventListener("wheel", (e) => {
@@ -154,6 +157,7 @@ class Polestar3DViewer {
       e.stopPropagation();
       this.userZoomed = true;
       this.camDist = Math.max(2.8, Math.min(8.5, this.camDist + e.deltaY * 0.004));
+      this._lastInteractAt = performance.now();
     }, { passive: false });
   }
 
@@ -570,12 +574,27 @@ class Polestar3DViewer {
   }
 
   _startLoop() {
+    this._lastRenderAt = 0;
+    this._lastInteractAt = 0;
     const tick = (now) => {
       if (!document.body.contains(this.canvas)) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrame) / 1000));
+      if (document.hidden) {
+        this._lastFrame = now;
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const isDriving = this.env.lights === "driving" || (this.env.lights !== "off" && this.env.driving);
+      const active = this.dragging || (now - this._lastInteractAt < 1000) || isDriving || this.env.charging;
+      const minInterval = active ? (this.dragging ? 0 : 50) : 250;
+      if (now - this._lastRenderAt < minInterval) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      this._lastRenderAt = now;
+
+      const dt = Math.min(0.25, Math.max(0.001, (now - this._lastFrame) / 1000));
       this._lastFrame = now;
       this.elapsed += dt;
-      const isDriving = this.env.lights === "driving" || (this.env.lights !== "off" && this.env.driving);
       if (!this.dragging && !this.userOrbited) {
         const hero = this._heroYaw();
         const targetYaw = isDriving
