@@ -1181,7 +1181,13 @@ async fn api_version() -> Json<serde_json::Value> {
             .unwrap_or(0);
         format!("{}-{nanos}", std::process::id())
     });
-    Json(serde_json::json!({ "boot_id": boot_id, "dimmed": kiosk_is_dimmed() }))
+    let sha = option_env!("MM_BUILD_SHA").unwrap_or("dev");
+    let version: String = sha.chars().take(7).collect();
+    Json(serde_json::json!({
+        "boot_id": boot_id,
+        "dimmed": kiosk_is_dimmed(),
+        "version": version,
+    }))
 }
 
 async fn api_config_get() -> Json<serde_json::Value> {

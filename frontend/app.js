@@ -7099,6 +7099,10 @@ async function checkServerVersion() {
     if (typeof data.dimmed === "boolean") {
       window.__mmScreenDimmed = data.dimmed;
     }
+    if (data.version) {
+      const verEl = document.getElementById("edit-build-version");
+      if (verEl) verEl.textContent = String(data.version);
+    }
     if (knownServerBootId && knownServerBootId !== data.boot_id) {
       window.location.reload();
       return;

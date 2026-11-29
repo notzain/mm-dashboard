@@ -19,6 +19,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build mm-dashboard (linux-kiosk)
+        env:
+          MM_BUILD_SHA: ${{ github.sha }}
         run: cargo build --release --features linux-kiosk
 
       - name: Package release tarball
