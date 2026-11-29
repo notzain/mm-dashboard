@@ -304,6 +304,23 @@ fn extract_resume_path_from_html(html: &str) -> Option<String> {
     Some(path.to_string())
 }
 
+fn extract_keycloak_login_action(body: &str) -> Option<String> {
+    let needle = "\"loginAction\"";
+    let idx = body.find(needle)?;
+    let after = &body[idx + needle.len()..];
+    let colon = after.find(':')?;
+    let after_colon = after[colon + 1..].trim_start();
+    let rest = after_colon.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let raw = &rest[..end];
+    let unescaped = raw.replace("\\/", "/").replace("\\u0026", "&");
+    if unescaped.starts_with("http") || unescaped.starts_with('/') {
+        Some(unescaped)
+    } else {
+        None
+    }
+}
+
 fn authenticate_with_credentials(
     email: &str,
     password: &str,
@@ -339,6 +356,7 @@ fn authenticate_with_credentials(
     let mut jar: HashMap<String, String> = HashMap::new();
     let mut current_url = auth_url;
     let mut resume_url: Option<String> = None;
+    let mut is_keycloak = false;
 
     for _ in 0..6 {
         let mut req = agent.get(&current_url);
@@ -354,8 +372,10 @@ fn authenticate_with_credentials(
         collect_cookies(&resp, &mut jar);
 
         if let Some(loc) = resp.header("location") {
-            if let Some(code) = extract_query_param(loc, "code") {
-                return exchange_auth_code(&agent, email, vin_override, &code, &verifier);
+            if !loc.contains("/cb.openid") {
+                if let Some(code) = extract_query_param(loc, "code") {
+                    return exchange_auth_code(&agent, email, vin_override, &code, &verifier);
+                }
             }
             let next = resolve_url(OIDC_BASE_URL, loc);
             if next.contains("resume/as/authorization.ping") {
@@ -365,6 +385,11 @@ fn authenticate_with_credentials(
             current_url = next;
         } else {
             let body = resp.into_string().unwrap_or_default();
+            if let Some(action) = extract_keycloak_login_action(&body) {
+                is_keycloak = true;
+                resume_url = Some(resolve_url("https://auth.polestar.com", &action));
+                break;
+            }
             if let Some(path) = extract_resume_path_from_html(&body) {
                 resume_url = Some(resolve_url(OIDC_BASE_URL, &path));
                 break;
@@ -386,8 +411,12 @@ fn authenticate_with_credentials(
 
     let resume_base =
         resume_url.ok_or_else(|| "Polestar login flow did not reach resume step".to_string())?;
-    let post_url = if resume_base.contains('?') {
-        format!("{resume_base}&{oidc_query}")
+    let post_url = if is_keycloak || resume_base.contains('?') {
+        if is_keycloak {
+            resume_base.clone()
+        } else {
+            format!("{resume_base}&{oidc_query}")
+        }
     } else {
         format!("{resume_base}?{oidc_query}")
     };
@@ -398,7 +427,16 @@ fn authenticate_with_credentials(
         req = req.set("Cookie", &ck);
     }
 
-    let resp = match req.send_form(&[("pf.username", email), ("pf.pass", password)]) {
+    let resp = if is_keycloak {
+        req.send_form(&[
+            ("username", email),
+            ("password", password),
+            ("credentialId", ""),
+        ])
+    } else {
+        req.send_form(&[("pf.username", email), ("pf.pass", password)])
+    };
+    let resp = match resp {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(e) => return Err(format!("Polestar login submit failed: {e}")),
@@ -407,10 +445,11 @@ fn authenticate_with_credentials(
 
     let mut code_opt = resp
         .header("location")
+        .filter(|loc| !loc.contains("/cb.openid"))
         .and_then(|loc| extract_query_param(loc, "code"));
 
     // Handle Polestar Terms & Conditions / consent confirmation redirect (?uid=...)
-    if code_opt.is_none() {
+    if code_opt.is_none() && !is_keycloak {
         if let Some(uid) = resp
             .header("location")
             .and_then(|loc| extract_query_param(loc, "uid"))
@@ -432,10 +471,10 @@ fn authenticate_with_credentials(
         }
     }
 
-    // Follow up to 3 redirects if PingFederate chains another hop before sign-in-callback
+    // Follow up to 6 redirects through broker callback (/cb.openid) to sign-in-callback
     if code_opt.is_none() {
         let mut next_loc = resp.header("location").map(|l| resolve_url(OIDC_BASE_URL, l));
-        for _ in 0..3 {
+        for _ in 0..6 {
             let Some(url) = next_loc.take() else { break };
             let mut r = agent.get(&url);
             let ck = cookie_header(&jar);
@@ -449,9 +488,11 @@ fn authenticate_with_credentials(
             };
             collect_cookies(&hop, &mut jar);
             if let Some(loc) = hop.header("location") {
-                if let Some(c) = extract_query_param(loc, "code") {
-                    code_opt = Some(c);
-                    break;
+                if !loc.contains("/cb.openid") {
+                    if let Some(c) = extract_query_param(loc, "code") {
+                        code_opt = Some(c);
+                        break;
+                    }
                 }
                 next_loc = Some(resolve_url(OIDC_BASE_URL, loc));
             }
