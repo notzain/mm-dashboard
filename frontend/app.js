@@ -4312,7 +4312,6 @@ window.addEventListener("pointerdown", (e) => {
     actions.classList.remove("is-open");
   }
 }, { passive: true });
-window.addEventListener("touchstart", wakeCornerButton);
 
 // --- Navigation & Modals ---
 let modelSource = localStorage.getItem("mm_model_source") || "makerworld";

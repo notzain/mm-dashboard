@@ -86,6 +86,13 @@ struct StoredPolestarToken {
     expires_at: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredPolestarCredentials {
+    email: String,
+    password: String,
+    vin: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PolestarStatus {
     pub configured: bool,
@@ -151,13 +158,32 @@ fn status_cache() -> &'static Mutex<Option<CachedState>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn data_dir() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    let dir = PathBuf::from(home).join(".mm-dashboard");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir)
+}
+
 fn token_path() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        let dir = PathBuf::from(home).join(".mm-dashboard");
-        let _ = std::fs::create_dir_all(&dir);
-        dir.join("polestar_token.json")
-    } else {
-        PathBuf::from(".mm_polestar_token.json")
+    data_dir()
+        .map(|d| d.join("polestar_token.json"))
+        .unwrap_or_else(|| PathBuf::from(".mm_polestar_token.json"))
+}
+
+fn credentials_path() -> PathBuf {
+    data_dir()
+        .map(|d| d.join("polestar_credentials.json"))
+        .unwrap_or_else(|| PathBuf::from(".mm_polestar_credentials.json"))
+}
+
+fn write_private_file(path: PathBuf, content: String) {
+    if std::fs::write(&path, content).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
     }
 }
 
@@ -168,7 +194,27 @@ fn load_token() -> Option<StoredPolestarToken> {
 
 fn save_token(tok: &StoredPolestarToken) {
     if let Ok(json) = serde_json::to_string_pretty(tok) {
-        let _ = std::fs::write(token_path(), json);
+        write_private_file(token_path(), json);
+    }
+}
+
+fn load_credentials() -> Option<(String, String, Option<String>)> {
+    let raw = std::fs::read_to_string(credentials_path()).ok()?;
+    let creds: StoredPolestarCredentials = serde_json::from_str(&raw).ok()?;
+    if creds.email.trim().is_empty() || creds.password.is_empty() {
+        return None;
+    }
+    Some((creds.email, creds.password, creds.vin))
+}
+
+fn save_credentials(email: &str, password: &str, vin: Option<String>) {
+    let creds = StoredPolestarCredentials {
+        email: email.to_string(),
+        password: password.to_string(),
+        vin,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&creds) {
+        write_private_file(credentials_path(), json);
     }
 }
 
@@ -190,6 +236,10 @@ fn env_credentials() -> Option<(String, String, Option<String>)> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     Some((email, pass, vin))
+}
+
+fn stored_or_env_credentials() -> Option<(String, String, Option<String>)> {
+    env_credentials().or_else(load_credentials)
 }
 
 fn url_encode(s: &str) -> String {
@@ -505,14 +555,15 @@ fn refresh_access_token(tok: &StoredPolestarToken) -> Result<StoredPolestarToken
 
 fn ensure_valid_token() -> Result<Option<StoredPolestarToken>, String> {
     if let Some(tok) = load_token() {
-        if now_secs() < tok.expires_at {
+        // Refresh proactively 60s before expiry so rotating refresh tokens stay fresh
+        if now_secs() + 60 < tok.expires_at {
             return Ok(Some(tok));
         }
         match refresh_access_token(&tok) {
             Ok(refreshed) => return Ok(Some(refreshed)),
             Err(e) => {
-                // If env credentials exist, try re-authenticating transparently
-                if let Some((email, pass, vin)) = env_credentials() {
+                // If env or saved credentials exist, try re-authenticating transparently
+                if let Some((email, pass, vin)) = stored_or_env_credentials() {
                     let fresh = authenticate_with_credentials(&email, &pass, vin)?;
                     return Ok(Some(fresh));
                 }
@@ -521,12 +572,36 @@ fn ensure_valid_token() -> Result<Option<StoredPolestarToken>, String> {
         }
     }
 
-    if let Some((email, pass, vin)) = env_credentials() {
+    if let Some((email, pass, vin)) = stored_or_env_credentials() {
         let fresh = authenticate_with_credentials(&email, &pass, vin)?;
         return Ok(Some(fresh));
     }
 
     Ok(None)
+}
+
+/// Proactively refresh the stored Polestar OAuth token in the background
+/// so rotating refresh tokens do not expire when no UI client is polling.
+pub fn keep_token_fresh() {
+    static LAST_FAILED_EXPIRES_AT: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    let current_exp = load_token().map(|t| t.expires_at).unwrap_or(0);
+    if current_exp != 0
+        && LAST_FAILED_EXPIRES_AT.load(std::sync::atomic::Ordering::Relaxed) == current_exp
+    {
+        return;
+    }
+    match ensure_valid_token() {
+        Ok(_) => {
+            LAST_FAILED_EXPIRES_AT.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        Err(err) => {
+            if current_exp != 0 {
+                LAST_FAILED_EXPIRES_AT.store(current_exp, std::sync::atomic::Ordering::Relaxed);
+            }
+            eprintln!("[polestar] background token refresh failed: {err}");
+        }
+    }
 }
 
 fn graphql_query(
@@ -756,7 +831,7 @@ pub fn get_status(force_refresh: bool) -> PolestarStatus {
     }
 
     let cached_email = load_token().map(|t| t.email);
-    let has_env = env_credentials().is_some();
+    let has_env = stored_or_env_credentials().is_some();
     let has_tok = cached_email.is_some();
 
     let status = match ensure_valid_token() {
@@ -802,7 +877,9 @@ pub fn connect_polestar(
     password: &str,
     vin: Option<String>,
 ) -> Result<PolestarStatus, String> {
-    let tok = authenticate_with_credentials(email.trim(), password, vin)?;
+    let clean_email = email.trim();
+    let tok = authenticate_with_credentials(clean_email, password, vin.clone())?;
+    save_credentials(clean_email, password, vin);
     let status = fetch_live_status(&tok)?;
     if let Ok(mut guard) = status_cache().lock() {
         *guard = Some(CachedState {
@@ -815,6 +892,7 @@ pub fn connect_polestar(
 
 pub fn disconnect_polestar() {
     let _ = std::fs::remove_file(token_path());
+    let _ = std::fs::remove_file(credentials_path());
     if let Ok(mut guard) = status_cache().lock() {
         *guard = None;
     }

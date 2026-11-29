@@ -1363,6 +1363,13 @@ async fn main() {
         }
     });
 
+    tokio::spawn(async {
+        loop {
+            let _ = tokio::task::spawn_blocking(services::polestar::keep_token_fresh).await;
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        }
+    });
+
     #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
     {
         let events_tx_kiosk = events_tx.clone();

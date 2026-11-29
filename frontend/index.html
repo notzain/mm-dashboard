@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/styles.css?v=66" />
+  <link rel="stylesheet" href="/styles.css?v=70" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
@@ -104,8 +104,8 @@
       <!-- Main Widget Grid -->
       <div id="widget-grid" class="widget-grid"></div>
 
-      <!-- Inconspicuous Top-Right Corner Controls (hover / tap to expand) -->
-      <div id="corner-actions" class="corner-actions">
+      <!-- Inconspicuous Bottom-Right Corner Controls (hover / tap to expand) -->
+      <div id="corner-actions" class="corner-actions" style="position:fixed;bottom:14px;right:16px;top:auto;left:auto;z-index:40;">
         <div class="corner-actions-pill">
           <div class="corner-actions-tray">
             <button id="corner-rotate-btn" class="corner-btn" onclick="event.stopPropagation(); toggleOrientation()" title="Switch 16:9 / 9:16 Layout">
