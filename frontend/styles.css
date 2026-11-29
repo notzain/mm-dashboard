@@ -192,6 +192,7 @@ button {
 }
 .weather-backdrop[data-kind="rain"] .layer-a,
 .weather-backdrop[data-kind="storm"] .layer-a {
+  inset: -140px 0 0 0;
   background-image: repeating-linear-gradient(
     102deg,
     transparent 0px,
@@ -199,6 +200,7 @@ button {
     rgba(147, 197, 253, 0.22) 28px,
     rgba(147, 197, 253, 0.22) 30px
   );
+  will-change: transform;
   animation: rain-fall 2.6s linear infinite;
 }
 .weather-backdrop[data-kind="storm"] .layer-b {
@@ -234,8 +236,8 @@ button {
   100% { transform: translate(-5%, -2%); }
 }
 @keyframes rain-fall {
-  0% { transform: translateY(-10%); }
-  100% { transform: translateY(10%); }
+  0% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(0, 122.68px, 0); }
 }
 @keyframes snow-fall {
   0% { transform: translate(0, -10%); }
