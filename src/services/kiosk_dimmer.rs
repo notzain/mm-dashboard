@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static IS_DIMMED: AtomicBool = AtomicBool::new(false);
+static HAS_RECENT_MOTION: AtomicBool = AtomicBool::new(true);
 static LAST_DELTA: AtomicU8 = AtomicU8::new(0);
 static LAST_LUMA: AtomicU8 = AtomicU8::new(128);
 static PREVIEW_FRAME_UNTIL: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +38,11 @@ pub struct KioskMotionStatus {
 /// Returns `true` when the kiosk dimmer currently has the screen dimmed.
 pub fn is_dimmed() -> bool {
     IS_DIMMED.load(Ordering::Relaxed)
+}
+
+/// Returns `true` when motion was detected within the configured idle window.
+pub fn has_recent_motion() -> bool {
+    HAS_RECENT_MOTION.load(Ordering::Relaxed)
 }
 
 fn now_unix_secs() -> u64 {
@@ -210,10 +216,12 @@ where
 
     let mut is_dimmed = false;
     let mut last_motion = Instant::now();
+    let mut sustained_motion_since: Option<Instant> = None;
     let mut warn_logged = false;
     let mut preview_was_active = false;
 
     IS_DIMMED.store(false, Ordering::Relaxed);
+    HAS_RECENT_MOTION.store(true, Ordering::Relaxed);
     set_brightness_pct(initial_cfg.active_pct, &mut warn_logged);
     on_dim_change(false);
 
@@ -266,18 +274,32 @@ where
 
                     if delta >= cfg.threshold {
                         last_motion = Instant::now();
+                        HAS_RECENT_MOTION.store(true, Ordering::Relaxed);
                         if is_dimmed {
-                            BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
-                            set_brightness_pct(active_target, &mut warn_logged);
-                            is_dimmed = false;
-                            IS_DIMMED.store(false, Ordering::Relaxed);
-                            on_dim_change(false);
+                            let strong_motion = delta >= cfg.threshold.saturating_mul(2);
+                            let sustained_start = *sustained_motion_since.get_or_insert_with(Instant::now);
+                            if strong_motion || sustained_start.elapsed() >= Duration::from_secs(2) {
+                                BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
+                                set_brightness_pct(active_target, &mut warn_logged);
+                                is_dimmed = false;
+                                sustained_motion_since = None;
+                                IS_DIMMED.store(false, Ordering::Relaxed);
+                                on_dim_change(false);
+                            }
+                        } else {
+                            sustained_motion_since = None;
                         }
-                    } else if !previewing && !is_dimmed && last_motion.elapsed() >= cfg.idle_timeout {
-                        set_brightness_pct(cfg.dim_pct, &mut warn_logged);
-                        is_dimmed = true;
-                        IS_DIMMED.store(true, Ordering::Relaxed);
-                        on_dim_change(true);
+                    } else {
+                        sustained_motion_since = None;
+                        if last_motion.elapsed() >= cfg.idle_timeout {
+                            HAS_RECENT_MOTION.store(false, Ordering::Relaxed);
+                            if !previewing && !is_dimmed {
+                                set_brightness_pct(cfg.dim_pct, &mut warn_logged);
+                                is_dimmed = true;
+                                IS_DIMMED.store(true, Ordering::Relaxed);
+                                on_dim_change(true);
+                            }
+                        }
                     }
                 }
             }

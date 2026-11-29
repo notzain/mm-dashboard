@@ -513,6 +513,11 @@ function getSpotifyProgressMs() {
 }
 
 function applySpotifyStatus(next, rtt = 0) {
+  if (next && next.retry_after_secs > 0 && next.track === "Rate limited") {
+    const unlockAt = new Date(Date.now() + next.retry_after_secs * 1000);
+    const hhmm = unlockAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    next.artist = `Unlocks at ${hhmm}`;
+  }
   liveData.spotify = next;
   if (!spotifyScrubbing) {
     spotifyAnchorMs = (next.progress_ms || 0) + (next.playing ? Math.min(600, rtt * 0.5) : 0);

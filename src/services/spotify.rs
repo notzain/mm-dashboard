@@ -50,6 +50,8 @@ pub struct SpotifyStatus {
     pub repeat_state: String,
     pub next_track: String,
     pub next_artist: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -265,12 +267,47 @@ fn cached_next_track(token: &str, track_key: &str) -> (String, String) {
 struct SpotifyPlayerCache {
     status: SpotifyStatus,
     fetched_at: std::time::Instant,
+    idle_since: Option<std::time::Instant>,
     rate_limited_until: Option<std::time::Instant>,
 }
 
 fn player_cache() -> &'static Mutex<Option<SpotifyPlayerCache>> {
     static CACHE: OnceLock<Mutex<Option<SpotifyPlayerCache>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn store_player_cache(status: SpotifyStatus, rate_limited_until: Option<std::time::Instant>) {
+    if let Ok(mut guard) = player_cache().lock() {
+        let now = std::time::Instant::now();
+        let idle_since = if status.playing {
+            None
+        } else {
+            guard.as_ref().and_then(|c| c.idle_since).or(Some(now))
+        };
+        *guard = Some(SpotifyPlayerCache {
+            status,
+            fetched_at: now,
+            idle_since,
+            rate_limited_until,
+        });
+    }
+}
+
+fn adaptive_poll_ttl(c: &SpotifyPlayerCache, dimmed: bool) -> u64 {
+    if dimmed {
+        return if c.status.playing { 15 } else { 30 };
+    }
+    if c.status.playing {
+        return 10;
+    }
+    let idle_secs = c.idle_since.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+    if idle_secs >= 600 {
+        60
+    } else if idle_secs >= 120 {
+        30
+    } else {
+        15
+    }
 }
 
 fn invalidate_player_cache() {
@@ -281,7 +318,29 @@ fn invalidate_player_cache() {
     }
 }
 
+fn format_retry_wait(secs: u64) -> String {
+    let secs = secs.max(1);
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        if m > 0 {
+            format!("{h}h {m}m")
+        } else {
+            format!("{h}h")
+        }
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
 pub fn get_now_playing() -> SpotifyStatus {
+    get_now_playing_for_state(false)
+}
+
+pub fn get_now_playing_for_state(dimmed: bool) -> SpotifyStatus {
     let configured = configured_client_id().is_some();
     let Some(token) = valid_access_token() else {
         return SpotifyStatus {
@@ -292,12 +351,19 @@ pub fn get_now_playing() -> SpotifyStatus {
 
     if let Ok(guard) = player_cache().lock() {
         if let Some(c) = guard.as_ref() {
+            let now = std::time::Instant::now();
             if let Some(until) = c.rate_limited_until {
-                if std::time::Instant::now() < until {
-                    return c.status.clone();
+                if now < until {
+                    let mut st = c.status.clone();
+                    let rem = until.saturating_duration_since(now).as_secs().max(1);
+                    st.retry_after_secs = Some(rem);
+                    if st.track == "Rate limited" {
+                        st.artist = format!("Retrying in {}", format_retry_wait(rem));
+                    }
+                    return st;
                 }
             }
-            let min_ttl = if c.status.playing { 6 } else { 12 };
+            let min_ttl = adaptive_poll_ttl(c, dimmed);
             if c.fetched_at.elapsed() < Duration::from_secs(min_ttl) {
                 return c.status.clone();
             }
@@ -319,13 +385,7 @@ pub fn get_now_playing() -> SpotifyStatus {
                 artist: "Start playback on any Spotify device".into(),
                 ..Default::default()
             };
-            if let Ok(mut guard) = player_cache().lock() {
-                *guard = Some(SpotifyPlayerCache {
-                    status: st.clone(),
-                    fetched_at: std::time::Instant::now(),
-                    rate_limited_until: None,
-                });
-            }
+            store_player_cache(st.clone(), None);
             st
         }
         Ok(r) => {
@@ -415,14 +475,9 @@ pub fn get_now_playing() -> SpotifyStatus {
                 repeat_state,
                 next_track,
                 next_artist,
+                retry_after_secs: None,
             };
-            if let Ok(mut guard) = player_cache().lock() {
-                *guard = Some(SpotifyPlayerCache {
-                    status: st.clone(),
-                    fetched_at: std::time::Instant::now(),
-                    rate_limited_until: None,
-                });
-            }
+            store_player_cache(st.clone(), None);
             st
         }
         Err(ureq::Error::Status(429, r)) => {
@@ -430,24 +485,32 @@ pub fn get_now_playing() -> SpotifyStatus {
                 .header("retry-after")
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(30)
-                .clamp(5, 300);
+                .clamp(5, 86_400);
             eprintln!("[spotify] rate limited (429), backing off for {retry_secs}s");
             let until = std::time::Instant::now() + Duration::from_secs(retry_secs);
             if let Ok(mut guard) = player_cache().lock() {
                 if let Some(c) = guard.as_mut() {
                     c.rate_limited_until = Some(until);
-                    return c.status.clone();
+                    let mut st = c.status.clone();
+                    st.retry_after_secs = Some(retry_secs);
+                    if st.track == "Rate limited" {
+                        st.artist = format!("Retrying in {}", format_retry_wait(retry_secs));
+                    }
+                    return st;
                 }
                 let fallback = SpotifyStatus {
                     configured,
                     connected: true,
                     track: "Rate limited".into(),
-                    artist: format!("Retrying in {retry_secs}s"),
+                    artist: format!("Retrying in {}", format_retry_wait(retry_secs)),
+                    retry_after_secs: Some(retry_secs),
                     ..Default::default()
                 };
+                let now = std::time::Instant::now();
                 *guard = Some(SpotifyPlayerCache {
                     status: fallback.clone(),
-                    fetched_at: std::time::Instant::now(),
+                    fetched_at: now,
+                    idle_since: Some(now),
                     rate_limited_until: Some(until),
                 });
                 return fallback;

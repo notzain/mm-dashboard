@@ -1105,9 +1105,14 @@ fn spawn_sse_broadcaster(st: AppState) {
                 }
             }
 
-            // Spotify status (every 6s; backend caches 6s playing / 12s idle)
-            if tick % 3 == 0 {
-                if let Ok(sp) = tokio::task::spawn_blocking(services::spotify::get_now_playing).await {
+            // Spotify status (every 6s when awake or dimmed-with-motion; skip in deep idle)
+            let dimmed = kiosk_is_dimmed();
+            if tick % 3 == 0 && (!dimmed || kiosk_has_recent_motion()) {
+                if let Ok(sp) = tokio::task::spawn_blocking(move || {
+                    services::spotify::get_now_playing_for_state(dimmed)
+                })
+                .await
+                {
                     if let Ok(json) = serde_json::to_string(&sp) {
                         if json != last_spotify {
                             last_spotify = json.clone();
@@ -1171,6 +1176,17 @@ fn kiosk_is_dimmed() -> bool {
     #[cfg(not(all(target_os = "linux", feature = "linux-kiosk")))]
     {
         false
+    }
+}
+
+fn kiosk_has_recent_motion() -> bool {
+    #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+    {
+        services::kiosk_dimmer::has_recent_motion()
+    }
+    #[cfg(not(all(target_os = "linux", feature = "linux-kiosk")))]
+    {
+        true
     }
 }
 
