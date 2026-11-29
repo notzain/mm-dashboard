@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/styles.css?v=74" />
+  <link rel="stylesheet" href="/styles.css?v=75" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
@@ -43,6 +43,7 @@
             <span id="nightstand-style-label">Sleep: Minimal Digital</span>
           </button>
           <button id="btn-low-power" class="pill-btn" onclick="toggleLowPowerMode()">⚡ Perf: Off</button>
+          <button id="btn-kiosk-motion" class="pill-btn" onclick="openKioskMotionModal()">📷 Motion</button>
           <button class="pill-btn" onclick="clearWidgets()">Clear</button>
           <button class="pill-btn" onclick="resetPreset()">Reset Preset</button>
           <button class="btn-primary" onclick="toggleEditMode(false)">Done</button>
@@ -1039,10 +1040,87 @@
         <div id="network-modal-history" class="commute-saved-list"></div>
       </div>
     </div>
+
+    <!-- MODAL: Kiosk Motion & Display Settings -->
+    <div id="modal-kiosk-motion" class="modal" onclick="closeKioskMotionModal()">
+      <div class="modal-card weather-wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <div class="label">KIOSK MOTION &amp; DISPLAY</div>
+            <h3>Motion Wake &amp; Brightness</h3>
+            <div id="kiosk-motion-sub" class="muted" style="font-size:12px">Live 160×120 camera feed from /dev/video0</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span id="kiosk-motion-pill" class="kiosk-motion-pill">Idle</span>
+            <button class="btn-secondary" onclick="closeKioskMotionModal()">Close</button>
+          </div>
+        </div>
+
+        <div class="kiosk-motion-grid">
+          <div class="bambu-connect-box kiosk-preview-card">
+            <div id="kiosk-preview-box" class="kiosk-preview-box">
+              <canvas id="kiosk-motion-canvas" width="160" height="120"></canvas>
+              <span class="kiosk-cam-tag">160×120 · GRAY</span>
+              <span id="kiosk-cam-badge" class="kiosk-cam-badge">Waiting</span>
+            </div>
+            <div class="kiosk-meter-wrap">
+              <div class="kiosk-meter-head">
+                <span class="muted">Live Motion Delta</span>
+                <span class="kiosk-meter-num"><span id="kiosk-delta-val">0</span> / <span id="kiosk-thresh-readout" style="color:#f59e0b">6</span></span>
+              </div>
+              <div class="kiosk-meter-track">
+                <div id="kiosk-meter-fill" class="kiosk-meter-fill" style="width:0%"></div>
+                <div id="kiosk-thresh-marker" class="kiosk-thresh-marker" style="left:12%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bambu-connect-box kiosk-sliders-card">
+            <div class="kiosk-slider-row">
+              <div class="kiosk-slider-head">
+                <span>Wake Threshold</span>
+                <strong id="kiosk-lbl-thresh">6</strong>
+              </div>
+              <input id="kiosk-sl-thresh" type="range" min="2" max="50" value="6" oninput="updateKioskMotionLabels()" />
+              <div class="muted" style="font-size:11px">Higher = must stand closer to trigger (try 18–25 for 30–50 cm)</div>
+            </div>
+
+            <div class="kiosk-slider-row">
+              <div class="kiosk-slider-head">
+                <span>Idle Timeout</span>
+                <strong id="kiosk-lbl-idle">60s</strong>
+              </div>
+              <input id="kiosk-sl-idle" type="range" min="10" max="300" step="5" value="60" oninput="updateKioskMotionLabels()" />
+            </div>
+
+            <div class="kiosk-slider-row">
+              <div class="kiosk-slider-head">
+                <span>Active Brightness</span>
+                <strong id="kiosk-lbl-active">80%</strong>
+              </div>
+              <input id="kiosk-sl-active" type="range" min="10" max="100" step="5" value="80" oninput="updateKioskMotionLabels(); previewKioskBrightness(this.value)" />
+            </div>
+
+            <div class="kiosk-slider-row">
+              <div class="kiosk-slider-head">
+                <span>Dim Brightness</span>
+                <strong id="kiosk-lbl-dim">5%</strong>
+              </div>
+              <input id="kiosk-sl-dim" type="range" min="0" max="30" step="1" value="5" oninput="updateKioskMotionLabels(); previewKioskBrightness(this.value)" />
+            </div>
+
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:auto;padding-top:6px">
+              <button class="btn-secondary" onclick="closeKioskMotionModal()">Cancel</button>
+              <button class="btn-primary" onclick="saveKioskMotionSettings()">Save &amp; Apply</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="/polestar_3d.js?v=39"></script>
   <script src="/stl_viewer.js?v=27"></script>
-  <script type="module" src="/app.js?v=53"></script>
+  <script type="module" src="/app.js?v=54"></script>
 </body>
 </html>

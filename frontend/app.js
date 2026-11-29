@@ -7100,6 +7100,145 @@ setInterval(() => {
   loadCalendar(false);
 }, 600000);
 
+let kioskMotionPollTimer = null;
+let kioskBrightnessPreviewTimer = null;
+
+function updateKioskMotionLabels() {
+  const thresh = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-thresh"))?.value ?? 6);
+  const idle = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-idle"))?.value ?? 60);
+  const active = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-active"))?.value ?? 80);
+  const dim = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-dim"))?.value ?? 5);
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  setText("kiosk-lbl-thresh", String(thresh));
+  setText("kiosk-thresh-readout", String(thresh));
+  setText("kiosk-lbl-idle", `${idle}s`);
+  setText("kiosk-lbl-active", `${active}%`);
+  setText("kiosk-lbl-dim", `${dim}%`);
+  const marker = document.getElementById("kiosk-thresh-marker");
+  if (marker) marker.style.left = `${Math.min(100, (thresh / 50) * 100)}%`;
+}
+
+function previewKioskBrightness(val) {
+  const pct = Number(val);
+  clearTimeout(kioskBrightnessPreviewTimer);
+  kioskBrightnessPreviewTimer = setTimeout(() => {
+    fetch("/api/kiosk/motion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preview_pct: pct }),
+    }).catch(() => {});
+  }, 80);
+}
+
+function drawKioskMotionFrame(frameB64) {
+  const canvas = /** @type {HTMLCanvasElement|null} */ (document.getElementById("kiosk-motion-canvas"));
+  if (!canvas || !frameB64) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const raw = atob(frameB64);
+  const w = 160;
+  const h = 120;
+  if (raw.length < w * h) return;
+  const img = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const v = raw.charCodeAt(i);
+    const p = i * 4;
+    img.data[p] = v;
+    img.data[p + 1] = v;
+    img.data[p + 2] = v;
+    img.data[p + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+async function pollKioskMotion() {
+  try {
+    const res = await fetch("/api/kiosk/motion?frame=1", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const sub = document.getElementById("kiosk-motion-sub");
+    if (sub) {
+      sub.textContent = data.available
+        ? "Live 160×120 camera feed from /dev/video0 (2 fps)"
+        : "Camera dimmer only active on Linux kiosk build (--features linux-kiosk)";
+    }
+    if (data.frame_b64) drawKioskMotionFrame(data.frame_b64);
+
+    const delta = Number(data.delta || 0);
+    const thresh = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-thresh"))?.value ?? data.threshold ?? 6);
+    const triggered = Boolean(data.available) && delta >= thresh;
+
+    const deltaEl = document.getElementById("kiosk-delta-val");
+    if (deltaEl) deltaEl.textContent = String(delta);
+    const fillEl = document.getElementById("kiosk-meter-fill");
+    if (fillEl) {
+      fillEl.style.width = `${Math.min(100, (delta / 50) * 100)}%`;
+      fillEl.classList.toggle("triggered", triggered);
+    }
+    document.getElementById("kiosk-preview-box")?.classList.toggle("triggered", triggered);
+    const pill = document.getElementById("kiosk-motion-pill");
+    if (pill) {
+      pill.textContent = !data.available ? "Unavailable" : triggered ? "Triggered · Awake" : (data.dimmed ? "Dimmed" : "Below Threshold");
+      pill.classList.toggle("triggered", triggered);
+    }
+    const badge = document.getElementById("kiosk-cam-badge");
+    if (badge) badge.textContent = !data.available ? "Offline" : triggered ? "⚡ Triggered" : "Idle";
+  } catch {
+    // Ignore transient poll errors
+  }
+}
+
+async function openKioskMotionModal() {
+  openModal("modal-kiosk-motion");
+  try {
+    const res = await fetch("/api/kiosk/motion?frame=1", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      const setVal = (id, v) => {
+        const el = /** @type {HTMLInputElement|null} */ (document.getElementById(id));
+        if (el && v != null) el.value = String(v);
+      };
+      setVal("kiosk-sl-thresh", data.threshold);
+      setVal("kiosk-sl-idle", data.idle_secs);
+      setVal("kiosk-sl-active", data.active_pct);
+      setVal("kiosk-sl-dim", data.dim_pct);
+      updateKioskMotionLabels();
+    }
+  } catch {}
+  await pollKioskMotion();
+  clearInterval(kioskMotionPollTimer);
+  kioskMotionPollTimer = setInterval(pollKioskMotion, 500);
+}
+
+function closeKioskMotionModal() {
+  clearInterval(kioskMotionPollTimer);
+  kioskMotionPollTimer = null;
+  clearTimeout(kioskBrightnessPreviewTimer);
+  closeModal("modal-kiosk-motion");
+}
+
+async function saveKioskMotionSettings() {
+  const threshold = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-thresh"))?.value ?? 6);
+  const idle_secs = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-idle"))?.value ?? 60);
+  const active_pct = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-active"))?.value ?? 80);
+  const dim_pct = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-dim"))?.value ?? 5);
+  await fetch("/api/kiosk/motion", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ threshold, idle_secs, active_pct, dim_pct }),
+  });
+  closeKioskMotionModal();
+}
+
+window.openKioskMotionModal = openKioskMotionModal;
+window.closeKioskMotionModal = closeKioskMotionModal;
+window.saveKioskMotionSettings = saveKioskMotionSettings;
+window.previewKioskBrightness = previewKioskBrightness;
+window.updateKioskMotionLabels = updateKioskMotionLabels;
+
 // Performance / Low-Power mode (persisted in localStorage, or ?lowpower=1)
 function applyLowPowerMode(enabled) {
   document.documentElement.classList.toggle("low-power", enabled);

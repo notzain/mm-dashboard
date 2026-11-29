@@ -1190,6 +1190,105 @@ async fn api_version() -> Json<serde_json::Value> {
     }))
 }
 
+#[derive(Deserialize)]
+struct KioskMotionQuery {
+    #[serde(default)]
+    frame: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct KioskMotionUpdate {
+    threshold: Option<u8>,
+    idle_secs: Option<u64>,
+    dim_pct: Option<u8>,
+    active_pct: Option<u8>,
+    preview_pct: Option<u8>,
+}
+
+async fn api_kiosk_motion_get(Query(q): Query<KioskMotionQuery>) -> Json<serde_json::Value> {
+    #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+    {
+        let include_frame = q.frame.unwrap_or(0) == 1;
+        let st = tokio::task::spawn_blocking(move || services::kiosk_dimmer::get_status(include_frame))
+            .await
+            .ok();
+        if let Some(st) = st {
+            return Json(serde_json::to_value(st).unwrap_or_else(|_| serde_json::json!({ "available": false })));
+        }
+    }
+    #[cfg(not(all(target_os = "linux", feature = "linux-kiosk")))]
+    {
+        let _ = q.frame;
+    }
+    Json(serde_json::json!({
+        "available": false,
+        "dimmed": false,
+        "delta": 0,
+        "threshold": 6,
+        "idle_secs": 60,
+        "dim_pct": 5,
+        "active_pct": 80,
+        "frame_b64": null
+    }))
+}
+
+async fn api_kiosk_motion_post(Json(body): Json<KioskMotionUpdate>) -> impl IntoResponse {
+    if let Some(pct) = body.preview_pct {
+        #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+        {
+            let _ = tokio::task::spawn_blocking(move || services::kiosk_dimmer::preview_brightness(pct)).await;
+        }
+        #[cfg(not(all(target_os = "linux", feature = "linux-kiosk")))]
+        let _ = pct;
+        return (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response();
+    }
+
+    let threshold = body.threshold.unwrap_or(6).clamp(1, 100);
+    let idle_secs = body.idle_secs.unwrap_or(60).clamp(5, 3600);
+    let dim_pct = body.dim_pct.unwrap_or(5).min(100);
+    let active_pct = body.active_pct.unwrap_or(80).min(100);
+
+    #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+    {
+        let _ = tokio::task::spawn_blocking(move || {
+            services::kiosk_dimmer::apply_settings(threshold, idle_secs, dim_pct, active_pct);
+        })
+        .await;
+    }
+
+    let patch = serde_json::json!({
+        "kioskMotion": {
+            "threshold": threshold,
+            "idle_secs": idle_secs,
+            "dim_pct": dim_pct,
+            "active_pct": active_pct,
+        }
+    });
+    match tokio::task::spawn_blocking(move || merge_dashboard_config(patch)).await {
+        Ok(Ok(_)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "threshold": threshold,
+                "idle_secs": idle_secs,
+                "dim_pct": dim_pct,
+                "active_pct": active_pct,
+            })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn api_config_get() -> Json<serde_json::Value> {
     let val = tokio::task::spawn_blocking(read_dashboard_config)
         .await
@@ -1305,6 +1404,7 @@ async fn main() {
 
     let app = Router::new()
         .route("/api/version", get(api_version))
+        .route("/api/kiosk/motion", get(api_kiosk_motion_get).post(api_kiosk_motion_post))
         .route("/api/config", get(api_config_get).post(api_config_post))
         .route("/api/events", get(api_events))
         .route("/api/weather", get(api_weather))
@@ -1380,6 +1480,13 @@ async fn main() {
 
     #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
     {
+        if let Some(km) = read_dashboard_config().get("kioskMotion") {
+            let threshold = km.get("threshold").and_then(|v| v.as_u64()).unwrap_or(6) as u8;
+            let idle_secs = km.get("idle_secs").and_then(|v| v.as_u64()).unwrap_or(60);
+            let dim_pct = km.get("dim_pct").and_then(|v| v.as_u64()).unwrap_or(5) as u8;
+            let active_pct = km.get("active_pct").and_then(|v| v.as_u64()).unwrap_or(80) as u8;
+            services::kiosk_dimmer::apply_settings(threshold, idle_secs, dim_pct, active_pct);
+        }
         services::kiosk_dimmer::start(move |dimmed| {
             let _ = events_tx_kiosk.send(SseMessage {
                 event: "kiosk",

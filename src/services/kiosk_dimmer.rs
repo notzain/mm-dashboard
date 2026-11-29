@@ -3,24 +3,108 @@
 //! Spawns `ffmpeg` to read low-resolution grayscale frames from `/dev/video0`
 //! and adjusts `/sys/class/backlight/*` (falling back to `brightnessctl`).
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::Serialize;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static IS_DIMMED: AtomicBool = AtomicBool::new(false);
+static LAST_DELTA: AtomicU8 = AtomicU8::new(0);
+static PREVIEW_FRAME_UNTIL: AtomicU64 = AtomicU64::new(0);
+static BRIGHTNESS_PREVIEW_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Serialize)]
+pub struct KioskMotionStatus {
+    pub available: bool,
+    pub dimmed: bool,
+    pub delta: u8,
+    pub threshold: u8,
+    pub idle_secs: u64,
+    pub dim_pct: u8,
+    pub active_pct: u8,
+    pub frame_b64: Option<String>,
+}
 
 /// Returns `true` when the kiosk dimmer currently has the screen dimmed.
 pub fn is_dimmed() -> bool {
     IS_DIMMED.load(Ordering::Relaxed)
 }
 
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn runtime_config() -> &'static RwLock<KioskConfig> {
+    static CFG: OnceLock<RwLock<KioskConfig>> = OnceLock::new();
+    CFG.get_or_init(|| RwLock::new(KioskConfig::from_env()))
+}
+
+fn latest_frame_buf() -> &'static Mutex<Vec<u8>> {
+    static FRAME: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+    FRAME.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Update runtime motion-detection and brightness settings.
+pub fn apply_settings(threshold: u8, idle_secs: u64, dim_pct: u8, active_pct: u8) {
+    let mut cfg = runtime_config().write().unwrap_or_else(|e| e.into_inner());
+    cfg.threshold = threshold.max(1);
+    cfg.idle_timeout = Duration::from_secs(idle_secs.max(5));
+    cfg.dim_pct = dim_pct.min(100);
+    cfg.active_pct = active_pct.min(100);
+    drop(cfg);
+
+    BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
+    let mut warn = false;
+    let target = if is_dimmed() { dim_pct.min(100) } else { active_pct.min(100) };
+    set_brightness_pct(target, &mut warn);
+}
+
+/// Temporarily preview a backlight brightness percentage for 4 seconds.
+pub fn preview_brightness(pct: u8) {
+    BRIGHTNESS_PREVIEW_UNTIL.store(now_unix_secs() + 4, Ordering::Relaxed);
+    let mut warn = false;
+    set_brightness_pct(pct.min(100), &mut warn);
+}
+
+/// Return current motion telemetry, settings, and optional base64 160x120 grayscale frame.
+pub fn get_status(include_frame: bool) -> KioskMotionStatus {
+    let cfg = runtime_config().read().unwrap_or_else(|e| e.into_inner()).clone();
+    let frame_b64 = if include_frame {
+        PREVIEW_FRAME_UNTIL.store(now_unix_secs() + 5, Ordering::Relaxed);
+        latest_frame_buf()
+            .lock()
+            .ok()
+            .filter(|b| b.len() == FRAME_BYTES)
+            .map(|b| STANDARD.encode(&*b))
+    } else {
+        None
+    };
+
+    KioskMotionStatus {
+        available: true,
+        dimmed: is_dimmed(),
+        delta: LAST_DELTA.load(Ordering::Relaxed),
+        threshold: cfg.threshold,
+        idle_secs: cfg.idle_timeout.as_secs(),
+        dim_pct: cfg.dim_pct,
+        active_pct: cfg.active_pct,
+        frame_b64,
+    }
+}
+
 const FRAME_W: usize = 160;
 const FRAME_H: usize = 120;
 const FRAME_BYTES: usize = FRAME_W * FRAME_H;
 
+#[derive(Clone)]
 struct KioskConfig {
     device: String,
     idle_timeout: Duration,
@@ -81,35 +165,37 @@ where
         return;
     }
 
-    let cfg = KioskConfig::from_env();
+    let cfg = runtime_config().read().unwrap_or_else(|e| e.into_inner()).clone();
     let _ = std::thread::Builder::new()
         .name("kiosk-dimmer".into())
         .spawn(move || run_loop(cfg, on_dim_change));
 }
 
-fn run_loop<F>(cfg: KioskConfig, on_dim_change: F)
+fn run_loop<F>(initial_cfg: KioskConfig, on_dim_change: F)
 where
     F: Fn(bool),
 {
     println!(
         "[kiosk] motion dimmer active (device={}, idle={}s, active={}%, dim={}%, threshold={})",
-        cfg.device,
-        cfg.idle_timeout.as_secs(),
-        cfg.active_pct,
-        cfg.dim_pct,
-        cfg.threshold
+        initial_cfg.device,
+        initial_cfg.idle_timeout.as_secs(),
+        initial_cfg.active_pct,
+        initial_cfg.dim_pct,
+        initial_cfg.threshold
     );
 
     let mut is_dimmed = false;
     let mut last_motion = Instant::now();
     let mut warn_logged = false;
+    let mut preview_was_active = false;
 
     IS_DIMMED.store(false, Ordering::Relaxed);
-    set_brightness_pct(cfg.active_pct, &mut warn_logged);
+    set_brightness_pct(initial_cfg.active_pct, &mut warn_logged);
     on_dim_change(false);
 
     loop {
-        match spawn_ffmpeg(&cfg) {
+        let cfg_snapshot = runtime_config().read().unwrap_or_else(|e| e.into_inner()).clone();
+        match spawn_ffmpeg(&cfg_snapshot) {
             Ok(mut child) => {
                 let Some(mut stdout) = child.stdout.take() else {
                     let _ = child.kill();
@@ -124,6 +210,13 @@ where
                 let mut has_prev = false;
 
                 while stdout.read_exact(&mut curr).is_ok() {
+                    if now_unix_secs() <= PREVIEW_FRAME_UNTIL.load(Ordering::Relaxed) {
+                        if let Ok(mut buf) = latest_frame_buf().lock() {
+                            buf.resize(FRAME_BYTES, 0);
+                            buf.copy_from_slice(&curr);
+                        }
+                    }
+
                     if !has_prev {
                         prev.copy_from_slice(&curr);
                         has_prev = true;
@@ -131,17 +224,29 @@ where
                     }
 
                     let delta = mean_abs_diff(&prev, &curr);
+                    LAST_DELTA.store(delta, Ordering::Relaxed);
                     std::mem::swap(&mut prev, &mut curr);
+
+                    let cfg = runtime_config().read().unwrap_or_else(|e| e.into_inner()).clone();
+                    let previewing = now_unix_secs() < BRIGHTNESS_PREVIEW_UNTIL.load(Ordering::Relaxed);
+                    if preview_was_active && !previewing {
+                        set_brightness_pct(
+                            if is_dimmed { cfg.dim_pct } else { cfg.active_pct },
+                            &mut warn_logged,
+                        );
+                    }
+                    preview_was_active = previewing;
 
                     if delta >= cfg.threshold {
                         last_motion = Instant::now();
                         if is_dimmed {
+                            BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
                             set_brightness_pct(cfg.active_pct, &mut warn_logged);
                             is_dimmed = false;
                             IS_DIMMED.store(false, Ordering::Relaxed);
                             on_dim_change(false);
                         }
-                    } else if !is_dimmed && last_motion.elapsed() >= cfg.idle_timeout {
+                    } else if !previewing && !is_dimmed && last_motion.elapsed() >= cfg.idle_timeout {
                         set_brightness_pct(cfg.dim_pct, &mut warn_logged);
                         is_dimmed = true;
                         IS_DIMMED.store(true, Ordering::Relaxed);
