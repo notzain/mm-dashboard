@@ -4301,19 +4301,17 @@ function setPolestarColor(color) {
   });
 }
 
-// --- Auto-Hiding Corner Controls ---
-/** @type {any} */
-let hideCornerTimer = null;
-function wakeCornerButton() {
-  const actions = document.getElementById("corner-actions");
-  if (!actions || editMode) return;
-  actions.classList.add("visible");
-  clearTimeout(hideCornerTimer);
-  hideCornerTimer = setTimeout(() => {
-    actions.classList.remove("visible");
-  }, 2600);
+// --- Top-Right Corner Controls (hover / tap to expand) ---
+function toggleCornerActions() {
+  document.getElementById("corner-actions")?.classList.toggle("is-open");
 }
-window.addEventListener("mousemove", wakeCornerButton);
+window.toggleCornerActions = toggleCornerActions;
+window.addEventListener("pointerdown", (e) => {
+  const actions = document.getElementById("corner-actions");
+  if (actions && !actions.contains(/** @type {Node} */ (e.target))) {
+    actions.classList.remove("is-open");
+  }
+}, { passive: true });
 window.addEventListener("touchstart", wakeCornerButton);
 
 // --- Navigation & Modals ---

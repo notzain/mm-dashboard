@@ -3163,43 +3163,73 @@ html[data-orientation="portrait"] .widget-grid {
   .ctrl-btn.primary { width: 32px; height: 32px; }
 }
 
-/* Inconspicuous Auto-Hiding Corner Controls */
+/* Inconspicuous Top-Right Corner Controls (hover / tap to expand) */
 .corner-actions {
   position: fixed;
+  top: 14px;
   right: 16px;
-  bottom: 16px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  opacity: 0;
-  transition: opacity 0.35s ease;
   z-index: 40;
 }
-.corner-actions.visible,
-.corner-actions:hover {
-  opacity: 1;
-}
 .corner-actions.hidden-mode { display: none; }
+.corner-actions-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 2px;
+  gap: 4px;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.corner-actions:hover .corner-actions-pill,
+.corner-actions.is-open .corner-actions-pill {
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+.corner-actions-tray {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: max-width 0.22s ease, opacity 0.18s ease;
+}
+.corner-actions:hover .corner-actions-tray,
+.corner-actions.is-open .corner-actions-tray {
+  max-width: 80px;
+  opacity: 1;
+  pointer-events: auto;
+}
+.corner-trigger,
 .corner-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--card);
-  border: 1px solid var(--border);
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: transparent;
+  border: none;
   color: var(--muted);
-  font-size: 15px;
-  display: flex;
+  font-size: 14px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  pointer-events: auto;
-  opacity: 0.85;
-  transition: border-color 0.15s, color 0.15s, transform 0.15s;
+  cursor: pointer;
+  transition: opacity 0.2s ease, color 0.15s ease, background 0.15s ease;
+}
+.corner-trigger {
+  opacity: 0.3;
+}
+.corner-actions:hover .corner-trigger,
+.corner-actions.is-open .corner-trigger {
+  opacity: 0.9;
+  color: var(--text);
 }
 .corner-btn:hover {
-  opacity: 1;
   color: var(--text);
-  border-color: var(--accent);
-  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 /* Spotify Playlist Browser Modal */
