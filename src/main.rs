@@ -1286,6 +1286,8 @@ async fn main() {
 
     let network_state = Arc::new(RwLock::new(services::network::NetworkState::default()));
     let (events_tx, _) = broadcast::channel(64);
+    #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+    let events_tx_kiosk = events_tx.clone();
     let state = AppState {
         bambu: bambu_state,
         bambu_mqtt,
@@ -1372,7 +1374,6 @@ async fn main() {
 
     #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
     {
-        let events_tx_kiosk = events_tx.clone();
         services::kiosk_dimmer::start(move |dimmed| {
             let _ = events_tx_kiosk.send(SseMessage {
                 event: "kiosk",

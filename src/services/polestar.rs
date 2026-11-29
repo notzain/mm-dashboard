@@ -1339,11 +1339,37 @@ pub struct EvCharger {
     pub power_kw: Option<String>,
     pub capacity: Option<u32>,
     pub available: Option<u32>,
+    pub price_kwh: Option<f64>,
+    pub price_label: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct NdwConnector {
     max_electric_power: Option<f64>,
+    #[serde(default)]
+    tariff_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct NdwPriceComponent {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    price: Option<f64>,
+    vat: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct NdwTariffElement {
+    #[serde(default)]
+    price_components: Option<Vec<NdwPriceComponent>>,
+}
+
+#[derive(Deserialize)]
+struct NdwTariff {
+    id: Option<String>,
+    currency: Option<String>,
+    #[serde(default)]
+    elements: Option<Vec<NdwTariffElement>>,
 }
 
 #[derive(Deserialize)]
@@ -1381,6 +1407,91 @@ fn ndw_cache() -> &'static Mutex<Option<(std::time::Instant, Vec<EvCharger>)>> {
     NDW_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn ndw_tariffs_cache() -> &'static Mutex<Option<(std::time::Instant, HashMap<String, f64>)>> {
+    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, HashMap<String, f64>)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn ndw_tariffs_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn ndw_stations_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn load_ndw_tariffs_with_ttl(ttl_secs: u64) -> HashMap<String, f64> {
+    if let Ok(guard) = ndw_tariffs_cache().lock() {
+        if let Some((ts, map)) = guard.as_ref() {
+            if ts.elapsed() < Duration::from_secs(ttl_secs) {
+                return map.clone();
+            }
+        }
+    }
+    let _fetch_guard = ndw_tariffs_lock().lock().ok();
+    if let Ok(guard) = ndw_tariffs_cache().lock() {
+        if let Some((ts, map)) = guard.as_ref() {
+            if ts.elapsed() < Duration::from_secs(ttl_secs) {
+                return map.clone();
+            }
+        }
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(30))
+        .build();
+    let Ok(resp) = agent
+        .get("https://opendata.ndw.nu/charging_point_tariffs_ocpi.json.gz")
+        .set("Accept", "application/json")
+        .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
+        .call()
+    else {
+        return HashMap::new();
+    };
+
+    let decoder = flate2::read::GzDecoder::new(std::io::BufReader::with_capacity(
+        256 * 1024,
+        resp.into_reader(),
+    ));
+    let reader = std::io::BufReader::with_capacity(256 * 1024, decoder);
+    let Ok(tariffs): Result<Vec<NdwTariff>, _> = serde_json::from_reader(reader) else {
+        return HashMap::new();
+    };
+
+    let mut map = HashMap::with_capacity(tariffs.len());
+    for t in tariffs {
+        let Some(id) = t.id else { continue };
+        if t.currency.as_deref().unwrap_or("EUR") != "EUR" {
+            continue;
+        }
+        let mut best: Option<f64> = None;
+        for el in t.elements.iter().flatten() {
+            for pc in el.price_components.iter().flatten() {
+                if pc.kind.as_deref() == Some("ENERGY") {
+                    if let Some(base) = pc.price {
+                        if base >= 0.0 {
+                            let incl = base * (1.0 + pc.vat.unwrap_or(0.0) / 100.0);
+                            best = Some(best.map_or(incl, |b| b.min(incl)));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(p) = best {
+            map.insert(id, (p * 100.0).round() / 100.0);
+        }
+    }
+
+    if let Ok(mut guard) = ndw_tariffs_cache().lock() {
+        *guard = Some((std::time::Instant::now(), map.clone()));
+    }
+    map
+}
+
 fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
     if let Ok(guard) = ndw_cache().lock() {
         if let Some((ts, list)) = guard.as_ref() {
@@ -1389,9 +1500,23 @@ fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
             }
         }
     }
+    let _fetch_guard = ndw_stations_lock().lock().ok();
+    if let Ok(guard) = ndw_cache().lock() {
+        if let Some((ts, list)) = guard.as_ref() {
+            if ts.elapsed() < Duration::from_secs(ttl_secs) {
+                return Ok(list.clone());
+            }
+        }
+    }
 
-    let resp = ureq::get("https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz")
-        .timeout(Duration::from_secs(30))
+    let tariffs = load_ndw_tariffs_with_ttl(ttl_secs.max(600));
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(30))
+        .build();
+    let resp = agent
+        .get("https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz")
         .set("User-Agent", "mm-dashboard/0.1 (home-dashboard)")
         .call()
         .map_err(|e| format!("NDW download error: {e}"))?;
@@ -1419,10 +1544,15 @@ fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
             continue;
         }
 
-        let total = loc.evses.len() as u32;
+        let mut total = 0u32;
         let mut avail = 0u32;
         let mut max_w = 0.0_f64;
+        let mut min_price: Option<f64> = None;
         for evse in &loc.evses {
+            if evse.status.as_deref() == Some("REMOVED") {
+                continue;
+            }
+            total += 1;
             if evse.status.as_deref() == Some("AVAILABLE") {
                 avail += 1;
             }
@@ -1432,7 +1562,15 @@ fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
                         max_w = w;
                     }
                 }
+                for tid in conn.tariff_ids.iter().flatten() {
+                    if let Some(&p) = tariffs.get(tid) {
+                        min_price = Some(min_price.map_or(p, |m| m.min(p)));
+                    }
+                }
             }
+        }
+        if total == 0 {
+            continue;
         }
 
         let operator = loc
@@ -1459,6 +1597,9 @@ fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
             None
         };
 
+        let price_kwh = min_price;
+        let price_label = price_kwh.map(|p| format!("€{:.2}/kWh", p));
+
         stations.push(EvCharger {
             name,
             operator,
@@ -1468,6 +1609,8 @@ fn load_ndw_stations_with_ttl(ttl_secs: u64) -> Result<Vec<EvCharger>, String> {
             power_kw,
             capacity: Some(total),
             available: Some(avail),
+            price_kwh,
+            price_label,
         });
     }
 
@@ -1542,7 +1685,13 @@ pub fn fetch_nearby_chargers(
 
     let in_nl = (50.5..=53.8).contains(&lat) && (3.2..=7.3).contains(&lon);
     let mut list = if in_nl {
-        fetch_chargers_ndw(lat, lon, radius).unwrap_or_default()
+        match fetch_chargers_ndw(lat, lon, radius) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[polestar] NDW chargers fallback: {e}");
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -1632,6 +1781,8 @@ fn fetch_chargers_tomtom(
                     power_kw,
                     capacity,
                     available: None,
+                    price_kwh: None,
+                    price_label: None,
                 },
                 avail_id,
             ));
@@ -1746,6 +1897,8 @@ fn fetch_chargers_overpass(lat: f64, lon: f64) -> Result<Vec<EvCharger>, String>
                 power_kw,
                 capacity,
                 available: None,
+                price_kwh: None,
+                price_label: None,
             });
         }
     }
@@ -1824,6 +1977,8 @@ fn fetch_chargers_nominatim(lat: f64, lon: f64) -> Result<Vec<EvCharger>, String
             power_kw,
             capacity,
             available: None,
+            price_kwh: None,
+            price_label: None,
         });
     }
     Ok(list)

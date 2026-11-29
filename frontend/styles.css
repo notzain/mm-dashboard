@@ -2430,6 +2430,43 @@ html[data-orientation="portrait"] .bambu-inputs {
   border-radius: 50%;
   background: #4ade80;
 }
+.charger-pin .pin-price {
+  padding-left: 4px;
+  border-left: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.charger-pin.price-cheap {
+  border-color: color-mix(in srgb, #4ade80 55%, var(--border));
+}
+.charger-pin .pin-price.price-cheap { color: #4ade80; }
+.charger-pin .pin-price.price-mid { color: #93c5fd; }
+.charger-pin.price-high {
+  border-color: color-mix(in srgb, #fb923c 55%, var(--border));
+}
+.charger-pin .pin-price.price-high { color: #fb923c; }
+.price-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+}
+.price-pill.price-cheap {
+  color: #4ade80;
+  border-color: color-mix(in srgb, #4ade80 45%, transparent);
+  background: color-mix(in srgb, #4ade80 12%, transparent);
+}
+.price-pill.price-mid {
+  color: #93c5fd;
+  border-color: color-mix(in srgb, #93c5fd 40%, transparent);
+  background: color-mix(in srgb, #93c5fd 10%, transparent);
+}
+.price-pill.price-high {
+  color: #fb923c;
+  border-color: color-mix(in srgb, #fb923c 45%, transparent);
+  background: color-mix(in srgb, #fb923c 12%, transparent);
+}
 .charger-popover {
   position: absolute;
   left: 12px;

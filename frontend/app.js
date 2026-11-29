@@ -2943,6 +2943,7 @@ function closePolestarChargerPopover() {
   updatePolestarMapDom();
   updatePolestarPopoverDom(null);
 }
+window.closePolestarChargerPopover = closePolestarChargerPopover;
 
 function latLonToTileXY(lat, lon, zoom) {
   const n = Math.pow(2, zoom);
@@ -2999,6 +3000,41 @@ function polestarMapLibreStyle() {
   };
 }
 
+function chargerPriceContext(list) {
+  const prices = (list || [])
+    .map((c) => c && typeof c.price_kwh === "number" ? c.price_kwh : null)
+    .filter((p) => p !== null && Number.isFinite(p));
+  if (!prices.length) return { count: 0, min: 0, max: 0, avg: 0 };
+  const min = Math.min(...prices);
+  const max = Math.max(...prices);
+  const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
+  return { count: prices.length, min, max, avg };
+}
+
+function chargerPriceInfo(c, ctx) {
+  if (!c || typeof c.price_kwh !== "number" || !Number.isFinite(c.price_kwh)) return null;
+  const p = c.price_kwh;
+  const short = `€${p.toFixed(2)}`;
+  const full = c.price_label || `${short}/kWh`;
+  if (!ctx || ctx.count < 2 || ctx.max - ctx.min < 0.01) {
+    return { tier: "mid", short, full, cmpText: "" };
+  }
+  let tier = "mid";
+  if (p <= ctx.min + 0.015 || p <= ctx.avg * 0.93) tier = "cheap";
+  else if (p >= ctx.avg * 1.08) tier = "high";
+
+  let cmpText = "";
+  if (p <= ctx.min + 0.004) {
+    cmpText = "Cheapest nearby";
+  } else if (ctx.avg > 0) {
+    const pct = Math.round(((p - ctx.avg) / ctx.avg) * 100);
+    if (pct <= -3) cmpText = `${pct}% vs area`;
+    else if (pct >= 3) cmpText = `+${pct}% vs area`;
+    else cmpText = "Area avg";
+  }
+  return { tier, short, full, cmpText };
+}
+
 function syncPolestarMapLibreMarkers() {
   const map = polestarMapLibreState.map;
   if (!map || !window.maplibregl) return;
@@ -3021,16 +3057,19 @@ function syncPolestarMapLibreMarkers() {
   polestarMapLibreState.chargerMarkers = [];
 
   const list = polestarChargersState.chargers || [];
+  const priceCtx = chargerPriceContext(list);
   const selIdx = Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1));
   list.forEach((c, idx) => {
     const hasAvail = c.available != null && c.capacity != null;
     const dotColor = hasAvail ? (c.available > 0 ? "#4ade80" : "#f59e0b") : "#4ade80";
-    const label = hasAvail ? `${c.available}/${c.capacity}` : (c.capacity ? `${c.capacity}⚡` : "EV");
+    const availLabel = hasAvail ? `${c.available}/${c.capacity}` : (c.capacity ? `${c.capacity}⚡` : "EV");
+    const pInfo = chargerPriceInfo(c, priceCtx);
+    const tierClass = pInfo ? `price-${pInfo.tier}` : "";
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `charger-pin ${idx === selIdx && polestarChargersState.popoverOpen ? "selected" : ""}`;
-    btn.title = c.name || "EV Charger";
-    btn.innerHTML = `<span class="pin-dot" style="background:${dotColor}"></span>${escapeHtml(label)}`;
+    btn.className = `charger-pin ${tierClass} ${idx === selIdx && polestarChargersState.popoverOpen ? "selected" : ""}`;
+    btn.title = pInfo ? `${c.name || "EV Charger"} · ${pInfo.full}${pInfo.cmpText ? ` (${pInfo.cmpText})` : ""}` : (c.name || "EV Charger");
+    btn.innerHTML = `<span class="pin-dot" style="background:${dotColor}"></span><span>${escapeHtml(availLabel)}</span>${pInfo ? `<span class="pin-price ${tierClass}">${escapeHtml(pInfo.short)}</span>` : ""}`;
     btn.onclick = (e) => {
       e.stopPropagation();
       selectPolestarCharger(idx, btn);
@@ -3529,6 +3568,7 @@ function fmtDurationMins(mins) {
 function renderPolestarChargerPopover() {
   if (!polestarChargersState.popoverOpen) return "";
   const list = polestarChargersState.chargers || [];
+  const priceCtx = chargerPriceContext(list);
   const c = list[Math.min(polestarChargersState.selectedIdx || 0, Math.max(0, list.length - 1))];
   if (!c) return "";
   const hasAvail = c.available != null && c.capacity != null;
@@ -3536,6 +3576,7 @@ function renderPolestarChargerPopover() {
   const availText = hasAvail
     ? `${c.available}/${c.capacity} available`
     : (c.capacity ? `${c.capacity} stalls` : "Public EV");
+  const pInfo = chargerPriceInfo(c, priceCtx);
   const opText = c.operator && c.operator !== c.name ? c.operator : "Public Charger";
   return `
     <div id="polestar-charger-popover" class="charger-popover" onclick="event.stopPropagation()">
@@ -3545,6 +3586,7 @@ function renderPolestarChargerPopover() {
       </div>
       <div class="popover-meta">
         <span class="avail-pill ${availClass}">${escapeHtml(availText)}</span>
+        ${pInfo ? `<span class="price-pill price-${pInfo.tier}">${escapeHtml(pInfo.full)}${pInfo.cmpText ? ` · ${escapeHtml(pInfo.cmpText)}` : ""}</span>` : ""}
         ${c.power_kw ? `<span>${escapeHtml(c.power_kw)}</span>` : ""}
         <span class="muted">· ${c.distance_km.toFixed(2)} km</span>
       </div>
