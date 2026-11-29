@@ -3779,11 +3779,13 @@ function populateWidgetContent(tile, w) {
           </div>
         </div>
         <div class="polestar-telemetry">
-          <div class="polestar-foot">
-            <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
-            <span class="polestar-range">${escapeHtml(rangeStr)}</span>
+          <div class="polestar-soc-group">
+            <div class="polestar-foot">
+              <strong class="${isLowBattery ? "polestar-soc-low" : ""}">${escapeHtml(socText)}</strong>
+              <span class="polestar-range">${escapeHtml(rangeStr)}</span>
+            </div>
+            <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
           </div>
-          <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
           <div class="polestar-meta">
             ${locHtml}
             ${odoHtml}
