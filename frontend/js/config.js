@@ -27,6 +27,27 @@ export const THEME_NAMES = {
   paper: "Warm Paper",
 };
 
+export const NIGHTSTAND_STYLES = [
+  "digital",
+  "analog",
+  "editorial",
+  "horizon",
+  "flip",
+  "sky",
+  "music",
+];
+
+/** @type {Record<string, string>} */
+export const NIGHTSTAND_STYLE_NAMES = {
+  digital: "Minimal Digital",
+  analog: "Analog Watch",
+  editorial: "Editorial Split",
+  horizon: "OLED Horizon",
+  flip: "Flip Clock",
+  sky: "Night Sky",
+  music: "Now-Playing Glow",
+};
+
 let suppressConfigSync = false;
 /** @type {Record<string, string | null>} */
 let pendingConfigPatch = {};

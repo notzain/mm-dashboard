@@ -1,6 +1,6 @@
 import { escapeHtml, formatEtaTime, formatRelativeUnix, fmtMs, getIsoWeek, openModal, closeModal, getInput, setInput, getBtn, getImg, qs, qsa } from "./js/utils.js";
 import { liveData, registerWidgetRefresher, getSavedLocation, currentCityName, syncLocationLabels } from "./js/state.js";
-import { THEMES, THEME_NAMES, initLocalStorageSyncHook, setSuppressConfigSync } from "./js/config.js";
+import { THEMES, THEME_NAMES, NIGHTSTAND_STYLES, NIGHTSTAND_STYLE_NAMES, initLocalStorageSyncHook, setSuppressConfigSync } from "./js/config.js";
 import { applyNetworkStatus, loadNetworkStatus, runNetworkTest, openNetworkModal, renderNetworkModal } from "./js/features/network.js";
 
 initLocalStorageSyncHook();
@@ -20,6 +20,22 @@ function cycleTheme() {
   applyTheme();
 }
 applyTheme();
+
+let nightstandStyleIdx = Math.max(0, NIGHTSTAND_STYLES.indexOf(localStorage.getItem("mm_nightstand_style") || "digital"));
+function applyNightstandStyle() {
+  const s = NIGHTSTAND_STYLES[nightstandStyleIdx];
+  document.documentElement.setAttribute("data-nightstand-style", s);
+  const el = document.getElementById("nightstand-style-label");
+  if (el) el.textContent = "Sleep: " + NIGHTSTAND_STYLE_NAMES[s];
+  localStorage.setItem("mm_nightstand_style", s);
+}
+function cycleNightstandStyle() {
+  nightstandStyleIdx = (nightstandStyleIdx + 1) % NIGHTSTAND_STYLES.length;
+  applyNightstandStyle();
+  document.documentElement.classList.add("is-nightstand-preview");
+  setScreenDimmed(true);
+}
+applyNightstandStyle();
 
 let orientationMode = localStorage.getItem("mm_orientation") || "landscape";
 function gridDims(mode = orientationMode) {
@@ -63,7 +79,9 @@ applyOrientation();
 function updateClockData() {
   const now = new Date();
   const h = now.getHours();
-  liveData.hm = `${String(h).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const hh = String(h).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  liveData.hm = `${hh}:${mm}`;
   liveData.sec = String(now.getSeconds()).padStart(2, "0");
   liveData.date = now.toLocaleDateString("en-US", {
     weekday: "long",
@@ -72,8 +90,14 @@ function updateClockData() {
     year: "numeric",
   });
   qsa("[data-bind='hm']").forEach((el) => (el.textContent = liveData.hm));
+  qsa("[data-bind='hh']").forEach((el) => (el.textContent = hh));
+  qsa("[data-bind='mm']").forEach((el) => (el.textContent = mm));
   qsa("[data-bind='sec']").forEach((el) => (el.textContent = liveData.sec));
   qsa("[data-bind='date']").forEach((el) => (el.textContent = liveData.date));
+
+  if (window.__mmScreenDimmed) {
+    updateNightstandClockHands(now);
+  }
 
   const greetEl = document.getElementById("hero-greeting");
   if (greetEl) {
@@ -174,6 +198,7 @@ async function loadWeather() {
     syncLocationLabels();
     refreshWidgetsOfType("weather");
     syncPolestar3DEnvironment();
+    if (window.__mmScreenDimmed) updateNightstandDisplay();
     const weatherModal = document.getElementById("modal-weather");
     if (weatherModal && weatherModal.classList.contains("open")) {
       renderWeatherModal();
@@ -465,6 +490,7 @@ function applyBambuStatus(next) {
   }
   renderBambuModal();
   refreshWidgetsOfType("bambu");
+  if (window.__mmScreenDimmed) updateNightstandDisplay();
 }
 
 async function loadBambuStatus() {
@@ -496,6 +522,7 @@ function applySpotifyStatus(next, rtt = 0) {
   refreshWidgetsOfType("spotify");
   evaluateSpotifyMorph(next);
   syncDiscoScreen();
+  if (window.__mmScreenDimmed) updateNightstandDisplay();
 }
 
 async function loadSpotifyStatus() {
@@ -562,6 +589,7 @@ function applyPolestarStatus(next) {
       loadCommute();
     }
   }
+  if (window.__mmScreenDimmed) updateNightstandDisplay();
 }
 
 let lastPolestarCoords = "";
@@ -1359,6 +1387,7 @@ async function loadCalendar(forceRefresh = false) {
   }
   refreshWidgetsOfType("calendar");
   renderCalendarModal();
+  if (window.__mmScreenDimmed) updateNightstandDisplay();
 }
 
 function normalizeCalendarEvent(ev) {
@@ -6902,7 +6931,7 @@ function startEventStream() {
     try {
       const data = JSON.parse(e.data);
       if (typeof data.dimmed === "boolean") {
-        window.__mmScreenDimmed = data.dimmed;
+        setScreenDimmed(data.dimmed);
       }
     } catch (_) {}
   });
@@ -6982,6 +7011,8 @@ async function hydrateConfigFromServer() {
     // Re-apply hydrated state
     themeIdx = Math.max(0, THEMES.indexOf(localStorage.getItem("mm_theme") || "midnight"));
     applyTheme();
+    nightstandStyleIdx = Math.max(0, NIGHTSTAND_STYLES.indexOf(localStorage.getItem("mm_nightstand_style") || "digital"));
+    applyNightstandStyle();
     orientationMode = localStorage.getItem("mm_orientation") || "landscape";
     applyOrientation();
     widgetsByMode = { landscape: null, portrait: null };
@@ -7010,7 +7041,7 @@ hydrateConfigFromServer();
 
 // Expose handlers used by inline HTML / template event attributes in ES module mode
 Object.assign(window, {
-  cycleTheme, toggleOrientation, toggleEditMode, resetPreset, clearWidgets,
+  cycleTheme, cycleNightstandStyle, setScreenDimmed, toggleOrientation, toggleEditMode, resetPreset, clearWidgets,
   openModal, closeModal, showScreen,
   loadWeather, openWeatherModal, openLocationPicker, toggleLocationDrawer,
   onLocationSearchInput, selectLocationFromEl, selectLocation, useBrowserLocation,
@@ -7085,10 +7116,146 @@ const urlLowPower = new URLSearchParams(window.location.search).get("lowpower");
 applyLowPowerMode(urlLowPower === "1" || (urlLowPower !== "0" && localStorage.getItem("mm_low_power") === "1"));
 
 // Auto-reload when the backend restarts with a new build
+// --- Nightstand / Sleep Mode & Server Boot Reload ---
+function initNightstandDial() {
+  const dial = document.getElementById("ns-analog-dial");
+  if (!dial || dial.dataset.ticksReady) return;
+  dial.dataset.ticksReady = "1";
+  for (let i = 0; i < 12; i++) {
+    const tick = document.createElement("div");
+    tick.className = "analog-tick" + (i % 3 === 0 ? " major" : "");
+    tick.style.transform = `rotate(${i * 30}deg)`;
+    dial.prepend(tick);
+  }
+}
+
+function updateNightstandClockHands(now = new Date()) {
+  const sec = now.getSeconds();
+  const min = now.getMinutes();
+  const hr = now.getHours() % 12;
+  const hEl = document.getElementById("ns-hand-hour");
+  const mEl = document.getElementById("ns-hand-min");
+  const sEl = document.getElementById("ns-hand-sec");
+  if (hEl) hEl.style.transform = `rotate(${hr * 30 + min * 0.5}deg)`;
+  if (mEl) mEl.style.transform = `rotate(${min * 6 + sec * 0.1}deg)`;
+  if (sEl) sEl.style.transform = `rotate(${sec * 6}deg)`;
+}
+
+function getNextUpcomingCalendarEvent() {
+  const todayEvents = getCalendarEventsForDay(0);
+  if (!todayEvents.length) return null;
+  const now = new Date();
+  const nowHm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  return todayEvents.find((ev) => ev.allDay || ev.time >= nowHm) || null;
+}
+
+function updateNightstandDisplay() {
+  const now = new Date();
+  updateNightstandClockHands(now);
+
+  const w = liveData.weather || {};
+  const tempStr = w.temp_c || "";
+  const descStr = w.description || "";
+  const weatherShort = [tempStr, descStr].filter(Boolean).join(" ");
+  const dateShort = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+  const dateUpper = now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }).toUpperCase();
+
+  const metaLine = weatherShort ? `${dateShort} · ${weatherShort}` : dateShort;
+  const metaUpper = weatherShort ? `${dateUpper} · ${weatherShort.toUpperCase()}` : dateUpper;
+  const horizonMeta = weatherShort ? `${dateUpper}\n${weatherShort.toUpperCase()}` : dateUpper;
+
+  qsa("[data-bind='ns-meta']").forEach((el) => (el.textContent = metaLine));
+  qsa("[data-bind='ns-meta-upper']").forEach((el) => (el.textContent = metaUpper));
+  qsa("[data-bind='ns-weather']").forEach((el) => (el.textContent = weatherShort || "—"));
+  qsa("[data-bind='ns-horizon-meta']").forEach((el) => (el.textContent = horizonMeta));
+
+  /** @type {Array<{ icon: string, text: string }>} */
+  const items = [];
+
+  const ps = liveData.polestar;
+  if (ps && ps.connected && ps.battery_pct != null) {
+    const label = ps.charging_status === "Charging" ? "Charging" : "Polestar 2";
+    items.push({ icon: "⚡", text: `${label} · ${ps.battery_pct}%` });
+  }
+
+  const sp = liveData.spotify;
+  const spPlaying = Boolean(sp && sp.connected && sp.playing && sp.track);
+  if (spPlaying) {
+    const trackText = sp.artist ? `${sp.track} — ${sp.artist}` : sp.track;
+    items.push({ icon: "♫", text: trackText });
+  }
+
+  const musicCard = document.getElementById("ns-music-card");
+  const musicAura = document.getElementById("ns-music-aura");
+  if (musicCard) {
+    musicCard.style.display = spPlaying ? "inline-flex" : "none";
+    if (spPlaying) {
+      const trackEl = document.getElementById("ns-music-track");
+      const artistEl = document.getElementById("ns-music-artist");
+      const artEl = document.getElementById("ns-music-art");
+      if (trackEl) trackEl.textContent = sp.track || "";
+      if (artistEl) artistEl.textContent = sp.artist || "";
+      if (artEl) {
+        artEl.style.backgroundImage = sp.album_art ? `url("${sp.album_art}")` : "";
+        artEl.textContent = sp.album_art ? "" : "♫";
+      }
+    }
+  }
+  if (musicAura) musicAura.style.opacity = spPlaying ? "1" : "0.18";
+
+  const bm = liveData.bambu;
+  if (bm && bm.online && (bm.gcode_state === "RUNNING" || bm.gcode_state === "PAUSE")) {
+    const rem = bm.remaining_mins != null ? ` · ${bm.remaining_mins}m left` : "";
+    items.push({ icon: "🖨", text: `Bambu A1 · ${bm.progress_pct ?? 0}%${rem}` });
+  }
+
+  const nextEv = getNextUpcomingCalendarEvent();
+  if (nextEv) {
+    const timePart = nextEv.allDay ? "All day" : nextEv.time;
+    items.push({ icon: "📅", text: `${timePart} ${nextEv.title}` });
+  }
+
+  const pillsHtml = items
+    .map((it) => `<span class="ns-pill">${escapeHtml(it.icon)} ${escapeHtml(it.text)}</span>`)
+    .join("");
+  qsa("[data-ns-pills]").forEach((el) => {
+    el.innerHTML = pillsHtml;
+    el.style.display = items.length ? "flex" : "none";
+  });
+
+  const edLines = document.getElementById("ns-ed-lines");
+  if (edLines) {
+    edLines.innerHTML = items
+      .map((it) => `<div class="ed-line"><span class="ed-dot"></span><span>${escapeHtml(it.text)}</span></div>`)
+      .join("");
+  }
+}
+
+function setScreenDimmed(dimmed) {
+  const next = Boolean(dimmed);
+  window.__mmScreenDimmed = next;
+  document.documentElement.classList.toggle("is-dimmed", next);
+  if (!next) {
+    document.documentElement.classList.remove("is-nightstand-preview");
+  }
+  const overlay = document.getElementById("nightstand-overlay");
+  if (overlay) overlay.setAttribute("aria-hidden", next ? "false" : "true");
+  const sleepBtn = document.getElementById("corner-sleep-btn");
+  if (sleepBtn) sleepBtn.classList.toggle("is-active", next);
+  if (next) {
+    initNightstandDial();
+    updateNightstandDisplay();
+  }
+}
+
 let knownServerBootId = null;
 window.__mmScreenDimmed = false;
-window.addEventListener("pointerdown", () => {
-  window.__mmScreenDimmed = false;
+window.addEventListener("pointerdown", (e) => {
+  const target = /** @type {HTMLElement | null} */ (e.target);
+  if (target && (target.closest("#corner-sleep-btn") || target.closest("#btn-nightstand-style"))) return;
+  if (window.__mmScreenDimmed) {
+    setScreenDimmed(false);
+  }
 }, { passive: true });
 async function checkServerVersion() {
   try {
@@ -7096,8 +7263,8 @@ async function checkServerVersion() {
     if (!res.ok) return;
     const data = await res.json();
     if (!data || !data.boot_id) return;
-    if (typeof data.dimmed === "boolean") {
-      window.__mmScreenDimmed = data.dimmed;
+    if (typeof data.dimmed === "boolean" && data.dimmed !== window.__mmScreenDimmed) {
+      setScreenDimmed(data.dimmed);
     }
     if (data.version) {
       const verEl = document.getElementById("edit-build-version");

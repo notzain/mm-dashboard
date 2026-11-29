@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/styles.css?v=72" />
+  <link rel="stylesheet" href="/styles.css?v=74" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
@@ -37,6 +37,10 @@
           <button id="btn-theme" class="pill-btn" onclick="cycleTheme()">
             <span class="accent-dot"></span>
             <span id="theme-label">Theme: Midnight</span>
+          </button>
+          <button id="btn-nightstand-style" class="pill-btn" onclick="cycleNightstandStyle()">
+            <span>☾</span>
+            <span id="nightstand-style-label">Sleep: Minimal Digital</span>
           </button>
           <button id="btn-low-power" class="pill-btn" onclick="toggleLowPowerMode()">⚡ Perf: Off</button>
           <button class="pill-btn" onclick="clearWidgets()">Clear</button>
@@ -80,6 +84,9 @@
               <div class="corner-actions-pill">
                 <button type="button" class="corner-trigger" aria-label="Dashboard settings" title="Dashboard settings" onclick="event.stopPropagation(); toggleCornerActions(this)">⚙</button>
                 <div class="corner-actions-tray">
+                  <button id="corner-sleep-btn" class="corner-btn" onclick="event.stopPropagation(); setScreenDimmed(!window.__mmScreenDimmed)" title="Sleep / Nightstand Mode">
+                    ☾
+                  </button>
                   <button id="corner-rotate-btn" class="corner-btn" onclick="event.stopPropagation(); toggleOrientation()" title="Switch 16:9 / 9:16 Layout">
                     ⟳
                   </button>
@@ -118,6 +125,80 @@
       <!-- Main Widget Grid -->
       <div id="widget-grid" class="widget-grid"></div>
     </section>
+
+    <!-- Nightstand / Sleep Mode Overlay (7 configurable look-and-feel styles) -->
+    <div id="nightstand-overlay" class="nightstand-overlay" aria-hidden="true">
+        <div class="ns-scene ns-digital">
+          <div class="d-clock" data-bind="hm">00:00</div>
+          <div class="d-date" data-bind="ns-meta"></div>
+          <div class="ns-pills" data-ns-pills></div>
+        </div>
+
+        <div class="ns-scene ns-analog">
+          <div id="ns-analog-dial" class="analog-dial">
+            <div id="ns-hand-hour" class="hand-hour"></div>
+            <div id="ns-hand-min" class="hand-min"></div>
+            <div id="ns-hand-sec" class="hand-sec"></div>
+            <div class="dial-cap"></div>
+          </div>
+          <div class="analog-meta" data-bind="ns-meta-upper"></div>
+          <div class="ns-pills" data-ns-pills></div>
+        </div>
+
+        <div class="ns-scene ns-editorial">
+          <div class="ed-wrap">
+            <div class="ed-time"><span data-bind="hh">00</span><br/><span data-bind="mm">00</span></div>
+            <div class="ed-divider"></div>
+            <div class="ed-right">
+              <div class="ed-day" data-bind="date"></div>
+              <div class="ed-weather" data-bind="ns-weather"></div>
+              <div id="ns-ed-lines" class="ed-lines"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ns-scene ns-horizon">
+          <div class="hz-top">
+            <div class="hz-clock" data-bind="hm">00:00</div>
+            <div class="hz-weather" data-bind="ns-horizon-meta"></div>
+          </div>
+          <div class="hz-line"></div>
+          <div class="ns-pills" data-ns-pills></div>
+        </div>
+
+        <div class="ns-scene ns-flip">
+          <div class="flip-pair">
+            <div class="flip-card" data-bind="hh">00</div>
+            <div class="flip-colon">:</div>
+            <div class="flip-card" data-bind="mm">00</div>
+          </div>
+          <div class="flip-meta" data-bind="ns-meta-upper"></div>
+          <div class="ns-pills" data-ns-pills></div>
+        </div>
+
+        <div class="ns-scene ns-sky">
+          <div class="sky-stars"></div>
+          <div class="sky-moon">☾</div>
+          <div class="sky-clock" data-bind="hm">00:00</div>
+          <div class="sky-sub" data-bind="ns-meta"></div>
+          <div class="ns-pills" data-ns-pills></div>
+        </div>
+
+        <div class="ns-scene ns-music">
+          <div id="ns-music-aura" class="music-aura"></div>
+          <div class="music-clock" data-bind="hm">00:00</div>
+          <div id="ns-music-card" class="music-card" style="display:none">
+            <div id="ns-music-art" class="music-art">♫</div>
+            <div class="music-meta">
+              <div id="ns-music-track" class="music-track"></div>
+              <div id="ns-music-artist" class="music-artist"></div>
+            </div>
+          </div>
+          <div class="ns-pills" data-ns-pills></div>
+        </div>
+
+        <div class="ns-wake-hint">Tap anywhere to wake</div>
+      </div>
 
     <!-- SCREEN 1: Unified 3D Models Browser (MakerWorld & Printables Tabs) -->
     <section id="screen-printables" class="screen">
@@ -962,6 +1043,6 @@
 
   <script src="/polestar_3d.js?v=39"></script>
   <script src="/stl_viewer.js?v=27"></script>
-  <script type="module" src="/app.js?v=51"></script>
+  <script type="module" src="/app.js?v=53"></script>
 </body>
 </html>
