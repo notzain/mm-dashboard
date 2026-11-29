@@ -584,8 +584,9 @@ class Polestar3DViewer {
         return;
       }
       const isDriving = this.env.lights === "driving" || (this.env.lights !== "off" && this.env.driving);
-      const active = this.dragging || (now - this._lastInteractAt < 1000) || isDriving || this.env.charging;
-      const minInterval = active ? (this.dragging ? 0 : 50) : 250;
+      const hasPrecip = this.env.kind === "rain" || this.env.kind === "storm" || this.env.kind === "snow";
+      const active = this.dragging || (now - this._lastInteractAt < 1000) || isDriving || this.env.charging || hasPrecip;
+      const minInterval = this.dragging || (now - this._lastInteractAt < 1000) ? 0 : active ? 33 : 250;
       if (now - this._lastRenderAt < minInterval) {
         this.rafId = requestAnimationFrame(tick);
         return;
