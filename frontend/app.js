@@ -7030,10 +7030,20 @@ setInterval(() => {
   loadCalendar(false);
 }, 600000);
 
-// Optional low-power kiosk mode (?lowpower=1) to disable heavy blurs & ambient animations
-if (new URLSearchParams(window.location.search).get("lowpower") === "1") {
-  document.documentElement.classList.add("low-power");
+// Performance / Low-Power mode (persisted in localStorage, or ?lowpower=1)
+function applyLowPowerMode(enabled) {
+  document.documentElement.classList.toggle("low-power", enabled);
+  const btn = document.getElementById("btn-low-power");
+  if (btn) btn.textContent = enabled ? "⚡ Perf: On" : "⚡ Perf: Off";
 }
+function toggleLowPowerMode() {
+  const next = !document.documentElement.classList.contains("low-power");
+  localStorage.setItem("mm_low_power", next ? "1" : "0");
+  applyLowPowerMode(next);
+}
+window.toggleLowPowerMode = toggleLowPowerMode;
+const urlLowPower = new URLSearchParams(window.location.search).get("lowpower");
+applyLowPowerMode(urlLowPower === "1" || (urlLowPower !== "0" && localStorage.getItem("mm_low_power") === "1"));
 
 // Auto-reload when the backend restarts with a new build
 let knownServerBootId = null;
