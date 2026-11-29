@@ -196,14 +196,19 @@ fn valid_access_token() -> Option<String> {
         return None;
     }
 
-    let resp = http()
+    let resp = match http()
         .post("https://accounts.spotify.com/api/token")
         .send_form(&[
             ("client_id", tok.client_id.as_str()),
             ("grant_type", "refresh_token"),
             ("refresh_token", tok.refresh_token.as_str()),
-        ])
-        .ok()?;
+        ]) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[spotify] token refresh failed: {e}");
+            return None;
+        }
+    };
 
     let val: serde_json::Value = resp.into_json().ok()?;
     let new_access = val.get("access_token")?.as_str()?.to_string();
@@ -257,6 +262,25 @@ fn cached_next_track(token: &str, track_key: &str) -> (String, String) {
     fetched
 }
 
+struct SpotifyPlayerCache {
+    status: SpotifyStatus,
+    fetched_at: std::time::Instant,
+    rate_limited_until: Option<std::time::Instant>,
+}
+
+fn player_cache() -> &'static Mutex<Option<SpotifyPlayerCache>> {
+    static CACHE: OnceLock<Mutex<Option<SpotifyPlayerCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_player_cache() {
+    if let Ok(mut guard) = player_cache().lock() {
+        if let Some(c) = guard.as_mut() {
+            c.fetched_at = std::time::Instant::now() - Duration::from_secs(60);
+        }
+    }
+}
+
 pub fn get_now_playing() -> SpotifyStatus {
     let configured = configured_client_id().is_some();
     let Some(token) = valid_access_token() else {
@@ -266,6 +290,20 @@ pub fn get_now_playing() -> SpotifyStatus {
         };
     };
 
+    if let Ok(guard) = player_cache().lock() {
+        if let Some(c) = guard.as_ref() {
+            if let Some(until) = c.rate_limited_until {
+                if std::time::Instant::now() < until {
+                    return c.status.clone();
+                }
+            }
+            let min_ttl = if c.status.playing { 6 } else { 12 };
+            if c.fetched_at.elapsed() < Duration::from_secs(min_ttl) {
+                return c.status.clone();
+            }
+        }
+    }
+
     let resp = http()
         .get("https://api.spotify.com/v1/me/player")
         .set("Authorization", &format!("Bearer {token}"))
@@ -273,13 +311,23 @@ pub fn get_now_playing() -> SpotifyStatus {
         .call();
 
     match resp {
-        Ok(r) if r.status() == 204 => SpotifyStatus {
-            configured,
-            connected: true,
-            track: "Nothing playing".into(),
-            artist: "Start playback on any Spotify device".into(),
-            ..Default::default()
-        },
+        Ok(r) if r.status() == 204 => {
+            let st = SpotifyStatus {
+                configured,
+                connected: true,
+                track: "Nothing playing".into(),
+                artist: "Start playback on any Spotify device".into(),
+                ..Default::default()
+            };
+            if let Ok(mut guard) = player_cache().lock() {
+                *guard = Some(SpotifyPlayerCache {
+                    status: st.clone(),
+                    fetched_at: std::time::Instant::now(),
+                    rate_limited_until: None,
+                });
+            }
+            st
+        }
         Ok(r) => {
             let val: serde_json::Value = match r.into_json() {
                 Ok(v) => v,
@@ -350,7 +398,7 @@ pub fn get_now_playing() -> SpotifyStatus {
                 cached_next_track(&token, &track_key)
             };
 
-            SpotifyStatus {
+            let st = SpotifyStatus {
                 configured,
                 connected: true,
                 playing,
@@ -367,12 +415,56 @@ pub fn get_now_playing() -> SpotifyStatus {
                 repeat_state,
                 next_track,
                 next_artist,
+            };
+            if let Ok(mut guard) = player_cache().lock() {
+                *guard = Some(SpotifyPlayerCache {
+                    status: st.clone(),
+                    fetched_at: std::time::Instant::now(),
+                    rate_limited_until: None,
+                });
+            }
+            st
+        }
+        Err(ureq::Error::Status(429, r)) => {
+            let retry_secs = r
+                .header("retry-after")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(30)
+                .clamp(5, 300);
+            eprintln!("[spotify] rate limited (429), backing off for {retry_secs}s");
+            let until = std::time::Instant::now() + Duration::from_secs(retry_secs);
+            if let Ok(mut guard) = player_cache().lock() {
+                if let Some(c) = guard.as_mut() {
+                    c.rate_limited_until = Some(until);
+                    return c.status.clone();
+                }
+                let fallback = SpotifyStatus {
+                    configured,
+                    connected: true,
+                    track: "Rate limited".into(),
+                    artist: format!("Retrying in {retry_secs}s"),
+                    ..Default::default()
+                };
+                *guard = Some(SpotifyPlayerCache {
+                    status: fallback.clone(),
+                    fetched_at: std::time::Instant::now(),
+                    rate_limited_until: Some(until),
+                });
+                return fallback;
+            }
+            SpotifyStatus {
+                configured,
+                connected: true,
+                ..Default::default()
             }
         }
-        Err(_) => SpotifyStatus {
-            configured,
-            ..Default::default()
-        },
+        Err(e) => {
+            eprintln!("[spotify] /v1/me/player failed: {e}");
+            SpotifyStatus {
+                configured,
+                ..Default::default()
+            }
+        }
     }
 }
 
@@ -391,8 +483,9 @@ pub fn player_action(action: &str) -> Result<(), String> {
     req.set("Authorization", &auth)
         .set("Content-Length", "0")
         .call()
-        .map(|_| ())
-        .map_err(|e| format!("Spotify control error: {e}"))
+        .map_err(|e| format!("Spotify control error: {e}"))?;
+    invalidate_player_cache();
+    Ok(())
 }
 
 pub fn seek_playback(position_ms: u64) -> Result<(), String> {

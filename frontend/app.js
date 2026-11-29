@@ -7108,6 +7108,7 @@ function updateKioskMotionLabels() {
   const idle = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-idle"))?.value ?? 60);
   const active = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-active"))?.value ?? 80);
   const dim = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-dim"))?.value ?? 5);
+  const night = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-night"))?.value ?? 25);
   const setText = (id, text) => {
     const el = document.getElementById(id);
     if (el) el.textContent = text;
@@ -7117,6 +7118,7 @@ function updateKioskMotionLabels() {
   setText("kiosk-lbl-idle", `${idle}s`);
   setText("kiosk-lbl-active", `${active}%`);
   setText("kiosk-lbl-dim", `${dim}%`);
+  setText("kiosk-lbl-night", `${night}%`);
   const marker = document.getElementById("kiosk-thresh-marker");
   if (marker) marker.style.left = `${Math.min(100, (thresh / 50) * 100)}%`;
 }
@@ -7173,6 +7175,12 @@ async function pollKioskMotion() {
 
     const deltaEl = document.getElementById("kiosk-delta-val");
     if (deltaEl) deltaEl.textContent = String(delta);
+    const lumaEl = document.getElementById("kiosk-luma-val");
+    if (lumaEl && data.luma != null) {
+      const luma = Number(data.luma);
+      const label = luma < 35 ? "Dark" : luma < 100 ? "Medium" : "Bright";
+      lumaEl.textContent = `Ambient: ${label} (${luma})`;
+    }
     const fillEl = document.getElementById("kiosk-meter-fill");
     if (fillEl) {
       fillEl.style.width = `${Math.min(100, (delta / 50) * 100)}%`;
@@ -7191,8 +7199,100 @@ async function pollKioskMotion() {
   }
 }
 
-async function openKioskMotionModal() {
-  openModal("modal-kiosk-motion");
+// --- Front-Page Layout (Header vs Sidebar, Compact Portrait, Ambient vs Card) ---
+let heroLandscape = localStorage.getItem("mm_hero_landscape") || "header";
+let heroPortrait = localStorage.getItem("mm_hero_portrait") || "header";
+let heroStyle = localStorage.getItem("mm_hero_style") || "ambient";
+
+function applyHeroLayoutPrefs() {
+  const root = document.documentElement;
+  root.setAttribute("data-hero-landscape", heroLandscape);
+  root.setAttribute("data-hero-portrait", heroPortrait);
+  root.setAttribute("data-hero-style", heroStyle);
+}
+function setHeroLandscape(mode) {
+  heroLandscape = mode === "sidebar" ? "sidebar" : "header";
+  localStorage.setItem("mm_hero_landscape", heroLandscape);
+  applyHeroLayoutPrefs();
+  syncSettingsUi();
+}
+function setHeroPortrait(mode) {
+  heroPortrait = mode === "compact" ? "compact" : "header";
+  localStorage.setItem("mm_hero_portrait", heroPortrait);
+  applyHeroLayoutPrefs();
+  syncSettingsUi();
+}
+function toggleHeroStyle() {
+  heroStyle = heroStyle === "card" ? "ambient" : "card";
+  localStorage.setItem("mm_hero_style", heroStyle);
+  applyHeroLayoutPrefs();
+  syncSettingsUi();
+}
+applyHeroLayoutPrefs();
+
+// --- Unified Settings Modal ---
+const THEME_SWATCHES = {
+  midnight: "#3b82f6",
+  nordic: "#38bdf8",
+  polestar: "#f97316",
+  daylight: "#2563eb",
+  forest: "#10b981",
+  crimson: "#f43f5e",
+  synthwave: "#e879f9",
+  mocha: "#f59e0b",
+  tokyo: "#818cf8",
+  paper: "#0d9488",
+};
+let activeSettingsTab = "display";
+
+function syncSettingsUi() {
+  qsa("[data-hero-landscape]").forEach((el) => {
+    el.classList.toggle("active", el.getAttribute("data-hero-landscape") === heroLandscape);
+  });
+  qsa("[data-hero-portrait]").forEach((el) => {
+    el.classList.toggle("active", el.getAttribute("data-hero-portrait") === heroPortrait);
+  });
+  const styleBtn = document.getElementById("settings-hero-style-btn");
+  if (styleBtn) styleBtn.textContent = heroStyle === "card" ? "Frosted Card" : "Ambient (Open)";
+  const orientBtn = document.getElementById("settings-orient-btn");
+  if (orientBtn) orientBtn.textContent = orientationMode === "portrait" ? "Portrait (9:16)" : "Landscape (16:9)";
+  const perfBtn = document.getElementById("settings-perf-btn");
+  if (perfBtn) perfBtn.textContent = document.documentElement.classList.contains("low-power") ? "⚡ On" : "Off";
+  const sleepBtn = document.getElementById("settings-sleep-btn");
+  if (sleepBtn) sleepBtn.textContent = NIGHTSTAND_STYLE_NAMES[NIGHTSTAND_STYLES[nightstandStyleIdx]] || "Minimal Digital";
+  const cityEl = document.getElementById("settings-city-label");
+  if (cityEl) cityEl.textContent = currentCityName();
+  const verEl = document.getElementById("settings-build-version");
+  const editVer = document.getElementById("edit-build-version");
+  if (verEl && editVer && editVer.textContent) verEl.textContent = editVer.textContent;
+
+  const themeList = document.getElementById("settings-theme-list");
+  if (themeList) {
+    const cur = THEMES[themeIdx];
+    themeList.innerHTML = THEMES.map((t) => `
+      <button type="button" class="settings-theme-chip ${t === cur ? "active" : ""}" onclick="selectThemeByKey('${t}')">
+        <span class="settings-theme-dot" style="background:${THEME_SWATCHES[t] || "#3b82f6"}"></span>
+        <span>${escapeHtml(THEME_NAMES[t] || t)}</span>
+      </button>
+    `).join("");
+  }
+}
+
+function selectThemeByKey(t) {
+  const idx = THEMES.indexOf(t);
+  if (idx < 0) return;
+  themeIdx = idx;
+  applyTheme();
+  syncSettingsUi();
+}
+
+function stopKioskMotionPolling() {
+  clearInterval(kioskMotionPollTimer);
+  kioskMotionPollTimer = null;
+  clearTimeout(kioskBrightnessPreviewTimer);
+}
+
+async function startKioskMotionPolling() {
   try {
     const res = await fetch("/api/kiosk/motion?frame=1", { cache: "no-store" });
     if (res.ok) {
@@ -7205,6 +7305,9 @@ async function openKioskMotionModal() {
       setVal("kiosk-sl-idle", data.idle_secs);
       setVal("kiosk-sl-active", data.active_pct);
       setVal("kiosk-sl-dim", data.dim_pct);
+      setVal("kiosk-sl-night", data.night_active_pct);
+      const chk = /** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-chk-ambient"));
+      if (chk && typeof data.auto_ambient === "boolean") chk.checked = data.auto_ambient;
       updateKioskMotionLabels();
     }
   } catch {}
@@ -7213,11 +7316,38 @@ async function openKioskMotionModal() {
   kioskMotionPollTimer = setInterval(pollKioskMotion, 500);
 }
 
+function setSettingsTab(tab) {
+  activeSettingsTab = tab || "display";
+  qsa("[data-settings-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-settings-tab") === activeSettingsTab);
+  });
+  qsa(".settings-pane").forEach((pane) => {
+    pane.classList.toggle("active", pane.id === `settings-tab-${activeSettingsTab}`);
+  });
+  if (activeSettingsTab === "motion") {
+    startKioskMotionPolling();
+  } else {
+    stopKioskMotionPolling();
+  }
+}
+
+function openSettingsModal(tab = "display") {
+  syncSettingsUi();
+  openModal("modal-settings");
+  setSettingsTab(tab);
+}
+
+function closeSettingsModal() {
+  stopKioskMotionPolling();
+  closeModal("modal-settings");
+}
+
+function openKioskMotionModal() {
+  openSettingsModal("motion");
+}
+
 function closeKioskMotionModal() {
-  clearInterval(kioskMotionPollTimer);
-  kioskMotionPollTimer = null;
-  clearTimeout(kioskBrightnessPreviewTimer);
-  closeModal("modal-kiosk-motion");
+  closeSettingsModal();
 }
 
 async function saveKioskMotionSettings() {
@@ -7225,14 +7355,24 @@ async function saveKioskMotionSettings() {
   const idle_secs = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-idle"))?.value ?? 60);
   const active_pct = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-active"))?.value ?? 80);
   const dim_pct = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-dim"))?.value ?? 5);
+  const night_active_pct = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-night"))?.value ?? 25);
+  const auto_ambient = Boolean(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-chk-ambient"))?.checked ?? true);
   await fetch("/api/kiosk/motion", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ threshold, idle_secs, active_pct, dim_pct }),
+    body: JSON.stringify({ threshold, idle_secs, active_pct, dim_pct, auto_ambient, night_active_pct }),
   });
-  closeKioskMotionModal();
+  closeSettingsModal();
 }
 
+window.openSettingsModal = openSettingsModal;
+window.closeSettingsModal = closeSettingsModal;
+window.setSettingsTab = setSettingsTab;
+window.syncSettingsUi = syncSettingsUi;
+window.selectThemeByKey = selectThemeByKey;
+window.setHeroLandscape = setHeroLandscape;
+window.setHeroPortrait = setHeroPortrait;
+window.toggleHeroStyle = toggleHeroStyle;
 window.openKioskMotionModal = openKioskMotionModal;
 window.closeKioskMotionModal = closeKioskMotionModal;
 window.saveKioskMotionSettings = saveKioskMotionSettings;
@@ -7408,6 +7548,8 @@ async function checkServerVersion() {
     if (data.version) {
       const verEl = document.getElementById("edit-build-version");
       if (verEl) verEl.textContent = String(data.version);
+      const sysVerEl = document.getElementById("settings-build-version");
+      if (sysVerEl) sysVerEl.textContent = String(data.version);
     }
     if (knownServerBootId && knownServerBootId !== data.boot_id) {
       window.location.reload();

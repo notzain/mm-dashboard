@@ -1105,15 +1105,17 @@ fn spawn_sse_broadcaster(st: AppState) {
                 }
             }
 
-            // Spotify status (every 2s)
-            if let Ok(sp) = tokio::task::spawn_blocking(services::spotify::get_now_playing).await {
-                if let Ok(json) = serde_json::to_string(&sp) {
-                    if json != last_spotify {
-                        last_spotify = json.clone();
-                        let _ = st.events_tx.send(SseMessage {
-                            event: "spotify",
-                            data: json,
-                        });
+            // Spotify status (every 6s; backend caches 6s playing / 12s idle)
+            if tick % 3 == 0 {
+                if let Ok(sp) = tokio::task::spawn_blocking(services::spotify::get_now_playing).await {
+                    if let Ok(json) = serde_json::to_string(&sp) {
+                        if json != last_spotify {
+                            last_spotify = json.clone();
+                            let _ = st.events_tx.send(SseMessage {
+                                event: "spotify",
+                                data: json,
+                            });
+                        }
                     }
                 }
             }
@@ -1202,6 +1204,8 @@ struct KioskMotionUpdate {
     idle_secs: Option<u64>,
     dim_pct: Option<u8>,
     active_pct: Option<u8>,
+    auto_ambient: Option<bool>,
+    night_active_pct: Option<u8>,
     preview_pct: Option<u8>,
 }
 
@@ -1224,10 +1228,13 @@ async fn api_kiosk_motion_get(Query(q): Query<KioskMotionQuery>) -> Json<serde_j
         "available": false,
         "dimmed": false,
         "delta": 0,
+        "luma": 128,
         "threshold": 6,
         "idle_secs": 60,
         "dim_pct": 5,
         "active_pct": 80,
+        "auto_ambient": true,
+        "night_active_pct": 25,
         "frame_b64": null
     }))
 }
@@ -1247,11 +1254,20 @@ async fn api_kiosk_motion_post(Json(body): Json<KioskMotionUpdate>) -> impl Into
     let idle_secs = body.idle_secs.unwrap_or(60).clamp(5, 3600);
     let dim_pct = body.dim_pct.unwrap_or(5).min(100);
     let active_pct = body.active_pct.unwrap_or(80).min(100);
+    let auto_ambient = body.auto_ambient.unwrap_or(true);
+    let night_active_pct = body.night_active_pct.unwrap_or(25).min(100);
 
     #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
     {
         let _ = tokio::task::spawn_blocking(move || {
-            services::kiosk_dimmer::apply_settings(threshold, idle_secs, dim_pct, active_pct);
+            services::kiosk_dimmer::apply_settings(
+                threshold,
+                idle_secs,
+                dim_pct,
+                active_pct,
+                auto_ambient,
+                night_active_pct,
+            );
         })
         .await;
     }
@@ -1262,6 +1278,8 @@ async fn api_kiosk_motion_post(Json(body): Json<KioskMotionUpdate>) -> impl Into
             "idle_secs": idle_secs,
             "dim_pct": dim_pct,
             "active_pct": active_pct,
+            "auto_ambient": auto_ambient,
+            "night_active_pct": night_active_pct,
         }
     });
     match tokio::task::spawn_blocking(move || merge_dashboard_config(patch)).await {
@@ -1273,6 +1291,8 @@ async fn api_kiosk_motion_post(Json(body): Json<KioskMotionUpdate>) -> impl Into
                 "idle_secs": idle_secs,
                 "dim_pct": dim_pct,
                 "active_pct": active_pct,
+                "auto_ambient": auto_ambient,
+                "night_active_pct": night_active_pct,
             })),
         )
             .into_response(),
@@ -1485,7 +1505,16 @@ async fn main() {
             let idle_secs = km.get("idle_secs").and_then(|v| v.as_u64()).unwrap_or(60);
             let dim_pct = km.get("dim_pct").and_then(|v| v.as_u64()).unwrap_or(5) as u8;
             let active_pct = km.get("active_pct").and_then(|v| v.as_u64()).unwrap_or(80) as u8;
-            services::kiosk_dimmer::apply_settings(threshold, idle_secs, dim_pct, active_pct);
+            let auto_ambient = km.get("auto_ambient").and_then(|v| v.as_bool()).unwrap_or(true);
+            let night_active_pct = km.get("night_active_pct").and_then(|v| v.as_u64()).unwrap_or(25) as u8;
+            services::kiosk_dimmer::apply_settings(
+                threshold,
+                idle_secs,
+                dim_pct,
+                active_pct,
+                auto_ambient,
+                night_active_pct,
+            );
         }
         services::kiosk_dimmer::start(move |dimmed| {
             let _ = events_tx_kiosk.send(SseMessage {

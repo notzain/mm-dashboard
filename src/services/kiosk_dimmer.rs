@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static IS_DIMMED: AtomicBool = AtomicBool::new(false);
 static LAST_DELTA: AtomicU8 = AtomicU8::new(0);
+static LAST_LUMA: AtomicU8 = AtomicU8::new(128);
 static PREVIEW_FRAME_UNTIL: AtomicU64 = AtomicU64::new(0);
 static BRIGHTNESS_PREVIEW_UNTIL: AtomicU64 = AtomicU64::new(0);
 
@@ -23,10 +24,13 @@ pub struct KioskMotionStatus {
     pub available: bool,
     pub dimmed: bool,
     pub delta: u8,
+    pub luma: u8,
     pub threshold: u8,
     pub idle_secs: u64,
     pub dim_pct: u8,
     pub active_pct: u8,
+    pub auto_ambient: bool,
+    pub night_active_pct: u8,
     pub frame_b64: Option<String>,
 }
 
@@ -53,17 +57,30 @@ fn latest_frame_buf() -> &'static Mutex<Vec<u8>> {
 }
 
 /// Update runtime motion-detection and brightness settings.
-pub fn apply_settings(threshold: u8, idle_secs: u64, dim_pct: u8, active_pct: u8) {
+pub fn apply_settings(
+    threshold: u8,
+    idle_secs: u64,
+    dim_pct: u8,
+    active_pct: u8,
+    auto_ambient: bool,
+    night_active_pct: u8,
+) {
     let mut cfg = runtime_config().write().unwrap_or_else(|e| e.into_inner());
     cfg.threshold = threshold.max(1);
     cfg.idle_timeout = Duration::from_secs(idle_secs.max(5));
     cfg.dim_pct = dim_pct.min(100);
     cfg.active_pct = active_pct.min(100);
+    cfg.auto_ambient = auto_ambient;
+    cfg.night_active_pct = night_active_pct.min(100);
+    let target = if is_dimmed() {
+        cfg.dim_pct
+    } else {
+        effective_active_pct(&cfg, LAST_LUMA.load(Ordering::Relaxed))
+    };
     drop(cfg);
 
     BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
     let mut warn = false;
-    let target = if is_dimmed() { dim_pct.min(100) } else { active_pct.min(100) };
     set_brightness_pct(target, &mut warn);
 }
 
@@ -92,10 +109,13 @@ pub fn get_status(include_frame: bool) -> KioskMotionStatus {
         available: true,
         dimmed: is_dimmed(),
         delta: LAST_DELTA.load(Ordering::Relaxed),
+        luma: LAST_LUMA.load(Ordering::Relaxed),
         threshold: cfg.threshold,
         idle_secs: cfg.idle_timeout.as_secs(),
         dim_pct: cfg.dim_pct,
         active_pct: cfg.active_pct,
+        auto_ambient: cfg.auto_ambient,
+        night_active_pct: cfg.night_active_pct,
         frame_b64,
     }
 }
@@ -110,6 +130,8 @@ struct KioskConfig {
     idle_timeout: Duration,
     dim_pct: u8,
     active_pct: u8,
+    auto_ambient: bool,
+    night_active_pct: u8,
     threshold: u8,
     fps: u8,
 }
@@ -121,6 +143,8 @@ impl KioskConfig {
             idle_timeout: Duration::from_secs(env_u64("MM_KIOSK_IDLE_SECS", 60).max(5)),
             dim_pct: env_u8("MM_KIOSK_DIM_PCT", 5).min(100),
             active_pct: env_u8("MM_KIOSK_ACTIVE_PCT", 80).min(100),
+            auto_ambient: true,
+            night_active_pct: env_u8("MM_KIOSK_NIGHT_ACTIVE_PCT", 25).min(100),
             threshold: env_u8("MM_KIOSK_THRESHOLD", 6).max(1),
             fps: env_u8("MM_KIOSK_FPS", 2).clamp(1, 10),
         }
@@ -224,14 +248,17 @@ where
                     }
 
                     let delta = mean_abs_diff(&prev, &curr);
+                    let luma = mean_luma(&curr);
                     LAST_DELTA.store(delta, Ordering::Relaxed);
+                    LAST_LUMA.store(luma, Ordering::Relaxed);
                     std::mem::swap(&mut prev, &mut curr);
 
                     let cfg = runtime_config().read().unwrap_or_else(|e| e.into_inner()).clone();
+                    let active_target = effective_active_pct(&cfg, luma);
                     let previewing = now_unix_secs() < BRIGHTNESS_PREVIEW_UNTIL.load(Ordering::Relaxed);
                     if preview_was_active && !previewing {
                         set_brightness_pct(
-                            if is_dimmed { cfg.dim_pct } else { cfg.active_pct },
+                            if is_dimmed { cfg.dim_pct } else { active_target },
                             &mut warn_logged,
                         );
                     }
@@ -241,7 +268,7 @@ where
                         last_motion = Instant::now();
                         if is_dimmed {
                             BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
-                            set_brightness_pct(cfg.active_pct, &mut warn_logged);
+                            set_brightness_pct(active_target, &mut warn_logged);
                             is_dimmed = false;
                             IS_DIMMED.store(false, Ordering::Relaxed);
                             on_dim_change(false);
@@ -305,6 +332,21 @@ fn mean_abs_diff(a: &[u8], b: &[u8]) -> u8 {
         .map(|(&x, &y)| x.abs_diff(y) as u64)
         .sum();
     (sum / a.len().max(1) as u64) as u8
+}
+
+fn mean_luma(frame: &[u8]) -> u8 {
+    let sum: u64 = frame.iter().map(|&x| x as u64).sum();
+    (sum / frame.len().max(1) as u64) as u8
+}
+
+fn effective_active_pct(cfg: &KioskConfig, luma: u8) -> u8 {
+    if !cfg.auto_ambient {
+        return cfg.active_pct;
+    }
+    let low = cfg.night_active_pct.min(cfg.active_pct) as f32;
+    let high = cfg.active_pct as f32;
+    let t = ((luma as f32 - 30.0) / 80.0).clamp(0.0, 1.0);
+    (low + (high - low) * t).round() as u8
 }
 
 fn set_brightness_pct(pct: u8, warn_logged: &mut bool) {
