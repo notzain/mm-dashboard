@@ -1,0 +1,38 @@
+name: Build Linux Kiosk Release
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-kiosk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build mm-dashboard (linux-kiosk)
+        run: cargo build --release --features linux-kiosk
+
+      - name: Package release tarball
+        run: |
+          mkdir -p dist
+          cp target/release/mm-dashboard dist/mm-dashboard
+          cp -r frontend dist/frontend
+          cp -r assets dist/assets
+          tar -czf mm-dashboard-linux-x86_64.tar.gz -C dist mm-dashboard frontend assets
+
+      - name: Publish kiosk-latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kiosk-latest
+          name: Kiosk Latest
+          prerelease: true
+          files: mm-dashboard-linux-x86_64.tar.gz

@@ -1161,6 +1161,18 @@ fn spawn_sse_broadcaster(st: AppState) {
     });
 }
 
+async fn api_version() -> Json<serde_json::Value> {
+    static BOOT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let boot_id = BOOT_ID.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("{}-{nanos}", std::process::id())
+    });
+    Json(serde_json::json!({ "boot_id": boot_id }))
+}
+
 async fn api_config_get() -> Json<serde_json::Value> {
     let val = tokio::task::spawn_blocking(read_dashboard_config)
         .await
@@ -1273,6 +1285,7 @@ async fn main() {
     spawn_sse_broadcaster(state.clone());
 
     let app = Router::new()
+        .route("/api/version", get(api_version))
         .route("/api/config", get(api_config_get).post(api_config_post))
         .route("/api/events", get(api_events))
         .route("/api/weather", get(api_weather))
@@ -1338,6 +1351,12 @@ async fn main() {
             tokio::time::sleep(std::time::Duration::from_secs(1200)).await;
         }
     });
+
+    #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+    {
+        services::kiosk_dimmer::start();
+        services::self_update::start();
+    }
 
     let addr = std::env::var("MM_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
     println!("MM Home running at http://{addr}");

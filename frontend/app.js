@@ -7019,3 +7019,23 @@ setInterval(() => {
 setInterval(() => {
   loadCalendar(false);
 }, 600000);
+
+// Auto-reload when the backend restarts with a new build
+let knownServerBootId = null;
+async function checkServerVersion() {
+  try {
+    const res = await fetch("/api/version", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.boot_id) return;
+    if (knownServerBootId && knownServerBootId !== data.boot_id) {
+      window.location.reload();
+      return;
+    }
+    knownServerBootId = data.boot_id;
+  } catch {
+    // Ignore transient errors while backend restarts
+  }
+}
+checkServerVersion();
+setInterval(checkServerVersion, 15000);

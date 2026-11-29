@@ -3,6 +3,10 @@ name = "mm-dashboard"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Optional Linux-only webcam motion detection + backlight dimming (requires ffmpeg)
+linux-kiosk = []
+
 [dependencies]
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
