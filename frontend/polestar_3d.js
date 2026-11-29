@@ -80,19 +80,66 @@ class Polestar3DViewer {
 
   _bindEvents() {
     this.canvas.style.cursor = "grab";
-    this.canvas.addEventListener("mousedown", (e) => {
+    this.canvas.style.touchAction = "none";
+    const pointers = new Map();
+    let lastPinchDist = null;
+
+    const pinchDistance = () => {
+      if (pointers.size < 2) return null;
+      const [a, b] = Array.from(pointers.values());
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+
+    this.canvas.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      this.dragging = true;
-      this.userOrbited = true;
-      this.lastX = e.clientX;
-      this.lastY = e.clientY;
-      this.canvas.style.cursor = "grabbing";
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {}
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) {
+        this.dragging = true;
+        this.userOrbited = true;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        lastPinchDist = null;
+        this.canvas.style.cursor = "grabbing";
+      } else if (pointers.size === 2) {
+        this.dragging = false;
+        lastPinchDist = pinchDistance();
+      }
     });
-    window.addEventListener("mouseup", () => {
-      this.dragging = false;
-      this.canvas.style.cursor = "grab";
-    });
-    window.addEventListener("mousemove", (e) => {
+
+    const endPointer = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) lastPinchDist = null;
+      if (pointers.size === 1) {
+        const [remaining] = pointers.values();
+        this.dragging = true;
+        this.lastX = remaining.x;
+        this.lastY = remaining.y;
+      } else if (pointers.size === 0) {
+        this.dragging = false;
+        this.canvas.style.cursor = "grab";
+      }
+    };
+
+    this.canvas.addEventListener("pointerup", endPointer);
+    this.canvas.addEventListener("pointercancel", endPointer);
+
+    this.canvas.addEventListener("pointermove", (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (pointers.size === 2) {
+        const dist = pinchDistance();
+        if (dist != null && lastPinchDist != null) {
+          this.userZoomed = true;
+          this.camDist = Math.max(2.8, Math.min(8.5, this.camDist - (dist - lastPinchDist) * 0.015));
+        }
+        lastPinchDist = dist;
+        return;
+      }
+
       if (!this.dragging) return;
       const dx = e.clientX - this.lastX;
       const dy = e.clientY - this.lastY;
@@ -101,6 +148,7 @@ class Polestar3DViewer {
       this.yaw += dx * 0.012;
       this.pitch = Math.max(-0.2, Math.min(1.4, this.pitch + dy * 0.01));
     });
+
     this.canvas.addEventListener("wheel", (e) => {
       e.preventDefault();
       e.stopPropagation();
