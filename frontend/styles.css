@@ -141,25 +141,17 @@ button {
 }
 .screen.active { display: flex; }
 
-/* Inconspicuous Bottom-Right Corner Controls (hover / tap to expand) */
+/* Inline Hero Controls Pill (hover / tap to expand) */
 .corner-actions {
-  position: fixed;
-  bottom: 14px;
-  right: 16px;
-  left: auto;
-  top: auto;
-  width: 30px;
-  height: 30px;
-  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 .corner-actions.hidden-mode { display: none; }
 .corner-actions-pill {
-  position: absolute;
-  right: 0;
-  bottom: 0;
   display: inline-flex;
   align-items: center;
-  height: 30px;
+  height: 28px;
   border-radius: 999px;
   background: transparent;
   border: 1px solid transparent;
@@ -171,23 +163,23 @@ button {
 .corner-actions.is-open .corner-actions-pill {
   background: var(--surface);
   border-color: var(--border);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 .corner-actions-tray {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 0;
-  margin-right: 0;
+  margin-left: 0;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
-  transition: max-width 0.22s ease, margin-right 0.22s ease, opacity 0.18s ease;
+  transition: max-width 0.22s ease, margin-left 0.22s ease, opacity 0.18s ease;
 }
 .corner-actions:hover .corner-actions-tray,
 .corner-actions.is-open .corner-actions-tray {
   max-width: 64px;
-  margin-right: 4px;
+  margin-left: 4px;
   opacity: 1;
   pointer-events: auto;
 }

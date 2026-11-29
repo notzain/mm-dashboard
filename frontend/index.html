@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/styles.css?v=70" />
+  <link rel="stylesheet" href="/styles.css?v=71" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
@@ -75,6 +75,19 @@
               <strong>17:30</strong>
               <span>Pickup Groceries</span>
             </button>
+            <div id="corner-actions" class="corner-actions">
+              <div class="corner-actions-pill">
+                <button type="button" class="corner-trigger" aria-label="Dashboard settings" title="Dashboard settings" onclick="event.stopPropagation(); toggleCornerActions(this)">⚙</button>
+                <div class="corner-actions-tray">
+                  <button id="corner-rotate-btn" class="corner-btn" onclick="event.stopPropagation(); toggleOrientation()" title="Switch 16:9 / 9:16 Layout">
+                    ⟳
+                  </button>
+                  <button id="corner-edit-btn" class="corner-btn" onclick="event.stopPropagation(); toggleEditMode(true)" title="Customize Grid">
+                    ⊞
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="time-weather-row">
             <div class="clock-wrap">
@@ -103,21 +116,6 @@
 
       <!-- Main Widget Grid -->
       <div id="widget-grid" class="widget-grid"></div>
-
-      <!-- Inconspicuous Bottom-Right Corner Controls (hover / tap to expand) -->
-      <div id="corner-actions" class="corner-actions" style="position:fixed;bottom:14px;right:16px;top:auto;left:auto;z-index:40;">
-        <div class="corner-actions-pill">
-          <div class="corner-actions-tray">
-            <button id="corner-rotate-btn" class="corner-btn" onclick="event.stopPropagation(); toggleOrientation()" title="Switch 16:9 / 9:16 Layout">
-              ⟳
-            </button>
-            <button id="corner-edit-btn" class="corner-btn" onclick="event.stopPropagation(); toggleEditMode(true)" title="Customize Grid">
-              ⊞
-            </button>
-          </div>
-          <button type="button" class="corner-trigger" aria-label="Dashboard settings" title="Dashboard settings" onclick="event.stopPropagation(); toggleCornerActions(this)">⚙</button>
-        </div>
-      </div>
     </section>
 
     <!-- SCREEN 1: Unified 3D Models Browser (MakerWorld & Printables Tabs) -->
