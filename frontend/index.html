@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/styles.css?v=78" />
+  <link rel="stylesheet" href="/styles.css?v=79" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
@@ -75,10 +75,10 @@
             </button>
             <div id="corner-actions" class="corner-actions">
               <div class="corner-actions-pill">
-                <button type="button" class="corner-trigger" aria-label="Dashboard settings" title="Dashboard settings" onclick="event.stopPropagation(); toggleCornerActions(this)">⚙</button>
+                <button type="button" class="corner-trigger" aria-label="Dashboard menu" title="Dashboard menu" onclick="event.stopPropagation(); toggleCornerActions(this)"><svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg></button>
                 <div class="corner-actions-tray">
                   <button class="corner-btn" onclick="event.stopPropagation(); openSettingsModal('display')" title="Dashboard Settings">
-                    ☰
+                    ⚙
                   </button>
                   <button id="corner-sleep-btn" class="corner-btn" onclick="event.stopPropagation(); setScreenDimmed(!window.__mmScreenDimmed)" title="Sleep / Nightstand Mode">
                     ☾
@@ -1239,6 +1239,6 @@
 
   <script src="/polestar_3d.js?v=39"></script>
   <script src="/stl_viewer.js?v=27"></script>
-  <script type="module" src="/app.js?v=56"></script>
+  <script type="module" src="/app.js?v=57"></script>
 </body>
 </html>

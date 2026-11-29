@@ -2121,7 +2121,10 @@ function renderWidgetActionDock(actions) {
             return `<button type="button" class="widget-action-btn${activeCls}" title="${escapeHtml(meta.title)}" aria-label="${escapeHtml(meta.title)}" onclick="event.stopPropagation(); ${a.handler}('${m}')">${meta.icon}</button>`;
           })
           .join("");
-        return `<div class="widget-action-morph-seg">${segBtns}</div>`;
+        const sizeBtn = a.widgetType
+          ? `<button type="button" class="widget-action-btn" title="Morphed size" aria-label="Morphed size" onclick="event.stopPropagation(); openMorphSizePopover('${a.widgetType}', this)"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="8" y1="2" x2="8" y2="14"/></svg></button>`
+          : "";
+        return `<div class="widget-action-morph-seg">${segBtns}</div>${sizeBtn}`;
       }
       const icon = icons[a.kind] || "";
       const title = escapeHtml(a.title || "");
@@ -2351,10 +2354,12 @@ function displayedWidgets() {
   const spWidget = spotifyMorphActive ? base.find((w) => w.type === "spotify") : null;
 
   if (psWidget && (polestarMorphMode === "maximized" || !spWidget || spotifyMorphMode !== "maximized")) {
-    return buildAnchoredMorphedLayout(base, psWidget, 4, isPort ? 4 : 4);
+    const span = getEffectiveMorphSpan("polestar", isPort);
+    return buildAnchoredMorphedLayout(base, psWidget, span.cs, span.rs);
   }
   if (spWidget) {
-    return buildAnchoredMorphedLayout(base, spWidget, 4, isPort ? 3 : 4);
+    const span = getEffectiveMorphSpan("spotify", isPort);
+    return buildAnchoredMorphedLayout(base, spWidget, span.cs, span.rs);
   }
 
   const calWidget = base.find((w) => w.type === "calendar");
@@ -3786,7 +3791,7 @@ function populateWidgetContent(tile, w) {
     const socFillClass = isLowBattery ? "low" : isChargeComplete ? "complete" : "";
     const isLowThreshold = Boolean(connected && ps.battery_pct != null && socPct <= polestarLowThreshold);
     const polestarMorphDock = renderWidgetActionDock([
-      { kind: "morph", mode: polestarMorphMode, handler: "setPolestarMorphMode" },
+      { kind: "morph", mode: polestarMorphMode, handler: "setPolestarMorphMode", widgetType: "polestar" },
       { kind: "expand", title: "Polestar Details", onclick: "openPolestarModal()" },
       { kind: "refresh", title: "Refresh telemetry", onclick: "refreshWidgetWithSpin(this, () => refreshPolestar())" },
     ]);
@@ -3920,7 +3925,7 @@ function populateWidgetContent(tile, w) {
         : "";
 
       const spotifyDock = renderWidgetActionDock([
-        { kind: "morph", mode: spotifyMorphMode, handler: "setSpotifyMorphMode" },
+        { kind: "morph", mode: spotifyMorphMode, handler: "setSpotifyMorphMode", widgetType: "spotify" },
         { kind: "expand", title: "Full Spotify View", onclick: "openDiscoMode()" },
         { kind: "refresh", title: "Refresh Spotify", onclick: "refreshWidgetWithSpin(this, () => loadSpotifyStatus())" },
       ]);
@@ -7364,6 +7369,213 @@ async function saveKioskMotionSettings() {
   });
   closeSettingsModal();
 }
+
+// --- Per-Widget Morphed Size Popover ---
+function defaultMorphSizeConfig(widgetType) {
+  return {
+    landscape: { mode: "auto", cols: 4, rows: 4 },
+    portrait: { mode: "auto", cols: 4, rows: widgetType === "spotify" ? 3 : 4 },
+  };
+}
+
+function loadMorphSizeConfig(widgetType) {
+  const def = defaultMorphSizeConfig(widgetType);
+  try {
+    const raw = localStorage.getItem(`mm_morph_size_${widgetType}`);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw);
+    return {
+      landscape: { ...def.landscape, ...(parsed.landscape || {}) },
+      portrait: { ...def.portrait, ...(parsed.portrait || {}) },
+    };
+  } catch {
+    return def;
+  }
+}
+
+function saveMorphSizeConfig(widgetType, cfg) {
+  localStorage.setItem(`mm_morph_size_${widgetType}`, JSON.stringify(cfg));
+}
+
+function getEffectiveMorphSpan(widgetType, isPort) {
+  const cfg = loadMorphSizeConfig(widgetType);
+  const orientKey = isPort ? "portrait" : "landscape";
+  const maxCols = isPort ? 4 : 6;
+  const maxRows = isPort ? 6 : 4;
+  const entry = cfg[orientKey];
+  if (entry && entry.mode === "manual") {
+    return {
+      cs: Math.max(2, Math.min(maxCols, Number(entry.cols) || 4)),
+      rs: Math.max(2, Math.min(maxRows, Number(entry.rows) || 4)),
+    };
+  }
+  return {
+    cs: 4,
+    rs: widgetType === "spotify" && isPort ? 3 : 4,
+  };
+}
+
+const morphSizePopoverState = {
+  open: false,
+  widgetType: "spotify",
+  orient: "landscape",
+  anchorRect: null,
+  hoverActive: false,
+  hoverCols: 0,
+  hoverRows: 0,
+  dragging: false,
+};
+
+function ensureMorphSizePopoverEl() {
+  let el = document.getElementById("morph-size-popover");
+  if (el) return el;
+  el = document.createElement("div");
+  el.id = "morph-size-popover";
+  el.className = "morph-size-popover";
+  el.style.display = "none";
+  el.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    const cell = /** @type {HTMLElement|null} */ (e.target)?.closest?.(".morph-grid-cell");
+    if (!cell) return;
+    morphSizePopoverState.dragging = true;
+    applyMorphGridCellPick(cell, true);
+  });
+  el.addEventListener("pointermove", (e) => {
+    const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".morph-grid-cell");
+    if (!cell) return;
+    if (morphSizePopoverState.dragging) applyMorphGridCellPick(cell, true);
+    else applyMorphGridCellPick(cell, false);
+  });
+  el.addEventListener("mouseleave", () => {
+    if (morphSizePopoverState.hoverActive) {
+      morphSizePopoverState.hoverActive = false;
+      renderMorphSizePopover();
+    }
+  });
+  document.body.appendChild(el);
+  window.addEventListener("pointerup", () => { morphSizePopoverState.dragging = false; });
+  window.addEventListener("pointerdown", (e) => {
+    if (!morphSizePopoverState.open) return;
+    const pop = document.getElementById("morph-size-popover");
+    if (pop && !pop.contains(/** @type {Node} */ (e.target))) {
+      closeMorphSizePopover();
+    }
+  });
+  return el;
+}
+
+function applyMorphGridCellPick(cell, commit) {
+  const col = Math.max(2, Number(cell.getAttribute("data-col") || 2));
+  const row = Math.max(2, Number(cell.getAttribute("data-row") || 2));
+  if (commit) {
+    const cfg = loadMorphSizeConfig(morphSizePopoverState.widgetType);
+    cfg[morphSizePopoverState.orient] = { mode: "manual", cols: col, rows: row };
+    saveMorphSizeConfig(morphSizePopoverState.widgetType, cfg);
+    morphSizePopoverState.hoverActive = false;
+    renderMorphSizePopover();
+    morphGridWithFlip();
+  } else {
+    morphSizePopoverState.hoverActive = true;
+    morphSizePopoverState.hoverCols = col;
+    morphSizePopoverState.hoverRows = row;
+    renderMorphSizePopover();
+  }
+}
+
+function renderMorphSizePopover() {
+  const el = ensureMorphSizePopoverEl();
+  if (!morphSizePopoverState.open) {
+    el.style.display = "none";
+    return;
+  }
+  const { widgetType, orient, anchorRect, hoverActive, hoverCols, hoverRows } = morphSizePopoverState;
+  const cfg = loadMorphSizeConfig(widgetType);
+  const entry = cfg[orient];
+  const maxCols = orient === "landscape" ? 6 : 4;
+  const maxRows = orient === "landscape" ? 4 : 6;
+  const autoCols = 4;
+  const autoRows = widgetType === "spotify" && orient === "portrait" ? 3 : 4;
+  const activeCols = entry.mode === "auto" ? autoCols : entry.cols;
+  const activeRows = entry.mode === "auto" ? autoRows : entry.rows;
+
+  let cells = "";
+  for (let r = 1; r <= maxRows; r++) {
+    for (let col = 1; col <= maxCols; col++) {
+      const isAct = col <= activeCols && r <= activeRows;
+      const isPrev = hoverActive && col <= hoverCols && r <= hoverRows;
+      cells += `<div class="morph-grid-cell ${isPrev ? "preview" : (isAct ? "active" : "")}" data-col="${col}" data-row="${r}"></div>`;
+    }
+  }
+
+  const readout = hoverActive
+    ? `Preview: ${hoverCols}×${hoverRows}`
+    : (entry.mode === "auto" ? `Auto (${autoCols}×${autoRows})` : `Manual: ${entry.cols}×${entry.rows}`);
+
+  el.innerHTML = `
+    <div class="morph-pop-head">
+      <span>Morphed Size</span>
+      <span class="morph-pop-readout">${escapeHtml(readout)}</span>
+    </div>
+    <div class="morph-pop-controls">
+      <div class="morph-pop-group">
+        <button type="button" class="morph-pop-btn ${orient === "landscape" ? "active" : ""}" onclick="setMorphPopoverOrient('landscape')">16:9</button>
+        <button type="button" class="morph-pop-btn ${orient === "portrait" ? "active" : ""}" onclick="setMorphPopoverOrient('portrait')">9:16</button>
+      </div>
+      <div class="morph-pop-group">
+        <button type="button" class="morph-pop-btn ${entry.mode === "auto" ? "active" : ""}" onclick="setMorphPopoverMode('auto')">Auto</button>
+        <button type="button" class="morph-pop-btn ${entry.mode === "manual" ? "active" : ""}" onclick="setMorphPopoverMode('manual')">Manual</button>
+      </div>
+    </div>
+    <div class="morph-grid-picker" style="grid-template-columns:repeat(${maxCols},1fr)">
+      ${cells}
+    </div>
+  `;
+
+  el.style.display = "flex";
+  if (anchorRect) {
+    const left = Math.max(12, Math.min(window.innerWidth - 268, anchorRect.right - 252));
+    const top = Math.min(window.innerHeight - 230, anchorRect.bottom + 8);
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
+}
+
+function openMorphSizePopover(widgetType, btnEl) {
+  if (morphSizePopoverState.open && morphSizePopoverState.widgetType === widgetType) {
+    closeMorphSizePopover();
+    return;
+  }
+  morphSizePopoverState.open = true;
+  morphSizePopoverState.widgetType = widgetType;
+  morphSizePopoverState.orient = orientationMode === "portrait" ? "portrait" : "landscape";
+  morphSizePopoverState.anchorRect = btnEl ? btnEl.getBoundingClientRect() : null;
+  morphSizePopoverState.hoverActive = false;
+  renderMorphSizePopover();
+}
+
+function closeMorphSizePopover() {
+  morphSizePopoverState.open = false;
+  morphSizePopoverState.hoverActive = false;
+  renderMorphSizePopover();
+}
+
+function setMorphPopoverOrient(orient) {
+  morphSizePopoverState.orient = orient === "portrait" ? "portrait" : "landscape";
+  renderMorphSizePopover();
+}
+
+function setMorphPopoverMode(mode) {
+  const cfg = loadMorphSizeConfig(morphSizePopoverState.widgetType);
+  cfg[morphSizePopoverState.orient].mode = mode === "manual" ? "manual" : "auto";
+  saveMorphSizeConfig(morphSizePopoverState.widgetType, cfg);
+  renderMorphSizePopover();
+  morphGridWithFlip();
+}
+
+window.openMorphSizePopover = openMorphSizePopover;
+window.closeMorphSizePopover = closeMorphSizePopover;
+window.setMorphPopoverOrient = setMorphPopoverOrient;
+window.setMorphPopoverMode = setMorphPopoverMode;
 
 window.openSettingsModal = openSettingsModal;
 window.closeSettingsModal = closeSettingsModal;
