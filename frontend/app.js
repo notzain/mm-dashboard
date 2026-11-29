@@ -14,10 +14,32 @@ function applyTheme() {
   const el = document.getElementById("theme-label");
   if (el) el.textContent = "Theme: " + THEME_NAMES[t];
   localStorage.setItem("mm_theme", t);
+  if (t !== "daylight" && t !== "paper") {
+    localStorage.setItem("mm_night_theme", t);
+  }
 }
 function cycleTheme() {
   themeIdx = (themeIdx + 1) % THEMES.length;
   applyTheme();
+}
+function isAutoDayNightThemeEnabled() {
+  return localStorage.getItem("mm_auto_theme") === "on";
+}
+function applyAutoDayNightTheme() {
+  if (!isAutoDayNightThemeEnabled()) return;
+  const w = liveData.weather;
+  if (!w || typeof w.is_day !== "boolean") return;
+  const target = w.is_day ? "daylight" : (localStorage.getItem("mm_night_theme") || "midnight");
+  const idx = THEMES.indexOf(target);
+  if (idx >= 0 && idx !== themeIdx) {
+    themeIdx = idx;
+    applyTheme();
+  }
+}
+function toggleAutoDayNightTheme() {
+  const next = !isAutoDayNightThemeEnabled();
+  localStorage.setItem("mm_auto_theme", next ? "on" : "off");
+  if (next) applyAutoDayNightTheme();
 }
 applyTheme();
 
@@ -185,6 +207,7 @@ async function loadWeather() {
     const w = await res.json();
     liveData.weather = w;
     if (!w) return;
+    applyAutoDayNightTheme();
     const city = currentCityName();
     document.getElementById("weather-backdrop")?.setAttribute("data-kind", w.kind || "cloudy");
     const ht = document.getElementById("hero-weather-temp");
@@ -1392,7 +1415,27 @@ async function loadCalendar(forceRefresh = false) {
   }
   refreshWidgetsOfType("calendar");
   renderCalendarModal();
+  updateHeroNextEvent();
   if (window.__mmScreenDimmed) updateNightstandDisplay();
+}
+
+function updateHeroNextEvent() {
+  const btn = document.getElementById("hero-next-event");
+  const timeEl = document.getElementById("hero-next-time");
+  const titleEl = document.getElementById("hero-next-title");
+  if (!btn || !timeEl || !titleEl) return;
+  if (!liveData.calendar?.configured) {
+    btn.style.display = "none";
+    return;
+  }
+  const nextEv = getNextUpcomingCalendarEvent();
+  if (!nextEv) {
+    btn.style.display = "none";
+    return;
+  }
+  timeEl.textContent = nextEv.allDay ? "Today" : nextEv.time;
+  titleEl.textContent = nextEv.title;
+  btn.style.display = "";
 }
 
 function normalizeCalendarEvent(ev) {
@@ -2655,15 +2698,12 @@ function renderGrid() {
         slot.style.gridColumn = `${c} / span 1`;
         slot.style.gridRow = `${r} / span 1`;
         slot.textContent = sel ? "✓" : "+";
-        slot.onmousedown = () => {
+        slot.onpointerdown = (e) => {
+          if (e.pointerType === "mouse" && e.button !== 0) return;
+          e.preventDefault();
           dragging = true;
           dragStart = { c, r };
           selection = { c1: c, r1: r, c2: c, r2: r };
-          renderGrid();
-        };
-        slot.onmouseenter = () => {
-          if (!dragging) return;
-          selection = { c1: dragStart.c, r1: dragStart.r, c2: c, r2: r };
           renderGrid();
         };
         grid.appendChild(slot);
@@ -2680,8 +2720,9 @@ function renderGrid() {
     tile.style.gridRow = `${w.r} / span ${w.rs}`;
     populateWidgetContent(tile, w);
     if (editMode) {
-      tile.onmousedown = (e) => {
-        if (e.button !== 0 || !(e.target instanceof Element) || e.target.closest(".widget-remove, .widget-resize-handle, .widget-action-dock")) return;
+      tile.onpointerdown = (e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        if (!(e.target instanceof Element) || e.target.closest(".widget-remove, .widget-resize-handle, .widget-action-dock")) return;
         e.preventDefault();
         const cell = pointerToGridCell(e.clientX, e.clientY);
         widgetDrag = {
@@ -2702,8 +2743,8 @@ function renderGrid() {
       handle.className = "widget-resize-handle";
       handle.title = "Drag to resize";
       handle.textContent = "↘";
-      handle.onmousedown = (e) => {
-        if (e.button !== 0) return;
+      handle.onpointerdown = (e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
         widgetDrag = {
@@ -4320,10 +4361,65 @@ function populateWidgetContent(tile, w) {
         </div>
       </div>
     `;
+  } else if (w.type === "timer") {
+    const timers = Array.isArray(liveData.timers) ? liveData.timers : [];
+    const active = timers[0] || null;
+    const rem = active ? getTimerRemainingSecs(active) : 0;
+    const total = active ? Math.max(1, active.total_secs || 1) : 1;
+    const pct = active ? Math.max(0, Math.min(1, rem / total)) : 0;
+    const circ = 213.6;
+    const dashOffset = (circ * (1 - pct)).toFixed(1);
+    const isFinished = Boolean(active && (active.finished || rem === 0));
+    const endLabel = active && !active.paused && !isFinished && active.ends_at_ms
+      ? `Ends ${new Date(active.ends_at_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : active?.paused ? "Paused" : isFinished ? "Time's up!" : "Tap a preset to start";
+    const extraRow = timers.length > 1
+      ? `<div class="timer-queue-row"><span>${escapeHtml(timers[1].label || "Timer")}</span><span class="tabular-nums muted">${formatTimerClock(getTimerRemainingSecs(timers[1]))}</span></div>`
+      : "";
+    tile.innerHTML = `
+      ${header("TIMER", active ? `<span class="muted" style="font-size:11px">${timers.length} active</span>` : `<span class="muted" style="font-size:11px">Ready</span>`)}
+      <div class="timer-body">
+        <div class="timer-main">
+          <div class="timer-ring-wrap">
+            <svg viewBox="0 0 80 80">
+              <circle class="timer-ring-track" cx="40" cy="40" r="34" stroke-width="5"></circle>
+              <circle class="timer-ring-fill ${isFinished ? "is-finished" : ""}" cx="40" cy="40" r="34" stroke-width="5" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}"></circle>
+            </svg>
+            <span class="timer-digits">${active ? formatTimerClock(rem) : "00:00"}</span>
+          </div>
+          <div class="timer-info">
+            <div class="timer-label">${escapeHtml(active ? (active.label || "Timer") : "No Active Timer")}</div>
+            <div class="timer-sub">${escapeHtml(endLabel)}</div>
+            ${active ? `
+              <div class="timer-actions" onclick="event.stopPropagation()">
+                <button type="button" class="timer-btn" onclick="timerAction('${escapeHtml(active.id)}', 'add', 60)">+1m</button>
+                ${isFinished ? "" : `<button type="button" class="timer-btn" onclick="timerAction('${escapeHtml(active.id)}', 'toggle')">${active.paused ? "Resume" : "Pause"}</button>`}
+                <button type="button" class="timer-btn" onclick="timerAction('${escapeHtml(active.id)}', 'cancel')">✕</button>
+              </div>
+            ` : ""}
+          </div>
+        </div>
+        ${extraRow}
+        <div class="timer-presets" onclick="event.stopPropagation()">
+          <button type="button" class="timer-btn" onclick="createTimer(300, '5m Timer')">+ 5m</button>
+          <button type="button" class="timer-btn" onclick="createTimer(600, '10m Timer')">+ 10m</button>
+          <button type="button" class="timer-btn" onclick="createTimer(900, '15m Timer')">+ 15m</button>
+          <button type="button" class="timer-btn" onclick="createTimer(1800, '30m Timer')">+ 30m</button>
+        </div>
+      </div>
+    `;
   }
 }
 
-window.addEventListener("mousemove", (e) => {
+function handleEditGridPointerMove(e) {
+  if (dragging && dragStart && !widgetDrag) {
+    const cell = pointerToGridCell(e.clientX, e.clientY);
+    if (!selection || selection.c2 !== cell.c || selection.r2 !== cell.r) {
+      selection = { c1: dragStart.c, r1: dragStart.r, c2: cell.c, r2: cell.r };
+      renderGrid();
+    }
+    return;
+  }
   if (!widgetDrag) return;
   const { cols, rows } = gridDims();
   const cell = pointerToGridCell(e.clientX, e.clientY);
@@ -4342,10 +4438,11 @@ window.addEventListener("mousemove", (e) => {
     widgetDrag.widgetId
   );
   updateWidgetDropPreview();
-});
+}
 
-window.addEventListener("mouseup", () => {
+function handleEditGridPointerEnd() {
   dragging = false;
+  dragStart = null;
   if (!widgetDrag) return;
   const drag = widgetDrag;
   widgetDrag = null;
@@ -4362,7 +4459,11 @@ window.addEventListener("mouseup", () => {
     }
   }
   renderGrid();
-});
+}
+
+window.addEventListener("pointermove", handleEditGridPointerMove);
+window.addEventListener("pointerup", handleEditGridPointerEnd);
+window.addEventListener("pointercancel", handleEditGridPointerEnd);
 
 function resetPolestarView(btn) {
   const tile = btn.closest(".widget-tile");
@@ -6918,10 +7019,45 @@ document.addEventListener("click", (ev) => {
 // --- Server-Sent Events (SSE) ---
 /** @type {EventSource | null} */
 let eventSource = null;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let offlinePillTimer = null;
+
+function syncConnectionPill(connected) {
+  const pill = document.getElementById("hero-offline-pill");
+  if (!pill) return;
+  if (connected && navigator.onLine !== false) {
+    if (offlinePillTimer) { clearTimeout(offlinePillTimer); offlinePillTimer = null; }
+    pill.style.display = "none";
+    return;
+  }
+  if (navigator.onLine === false) {
+    pill.style.display = "";
+    return;
+  }
+  if (!offlinePillTimer) {
+    offlinePillTimer = setTimeout(() => {
+      offlinePillTimer = null;
+      if (!eventSource || eventSource.readyState !== EventSource.OPEN) {
+        pill.style.display = "";
+      }
+    }, 15000);
+  }
+}
+
+window.addEventListener("online", () => syncConnectionPill(Boolean(eventSource && eventSource.readyState === EventSource.OPEN)));
+window.addEventListener("offline", () => syncConnectionPill(false));
+document.addEventListener("contextmenu", (e) => {
+  const target = /** @type {HTMLElement | null} */ (e.target);
+  if (target && target.closest("input, textarea, select, [contenteditable='true']")) return;
+  e.preventDefault();
+});
+
 function startEventStream() {
   if (typeof EventSource === "undefined") return;
   if (eventSource) eventSource.close();
   eventSource = new EventSource("/api/events");
+  eventSource.onopen = () => syncConnectionPill(true);
+  eventSource.onerror = () => syncConnectionPill(false);
   eventSource.addEventListener("bambu", (e) => {
     try { applyBambuStatus(JSON.parse(e.data)); } catch (_) {}
   });
@@ -6942,6 +7078,43 @@ function startEventStream() {
       const data = JSON.parse(e.data);
       if (typeof data.dimmed === "boolean") {
         setScreenDimmed(data.dimmed);
+      }
+    } catch (_) {}
+  });
+  eventSource.addEventListener("timer", (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (Array.isArray(data.timers)) applyTimers(data.timers);
+    } catch (_) {}
+  });
+  eventSource.addEventListener("voice", (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      handleVoiceResponsePayload(data);
+    } catch (_) {}
+  });
+  eventSource.addEventListener("voice_state", (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (data.state === "listening") {
+        const wasHidden = document.getElementById("voice-dim-overlay")?.style.display === "none";
+        setVoiceButtonState("listening");
+        showVoiceOverlay("listening", data.text || "", null);
+        if (wasHidden) playVoiceCue("listening");
+      } else if (data.state === "thinking") {
+        setVoiceButtonState("thinking");
+        showVoiceOverlay("thinking", data.text || "", null);
+        playVoiceCue("thinking");
+      } else if (data.state === "idle") {
+        if (!voiceCurrentAudio) setVoiceButtonState("idle");
+        if (data.error) {
+          window.showToast?.(data.error, "error");
+          showVoiceReplyPill(data.error, true);
+          showVoiceOverlay("error", data.text || "", data.error, true);
+          scheduleVoiceOverlayHide(4000);
+        } else if (!voiceCurrentAudio) {
+          hideVoiceOverlay();
+        }
       }
     } catch (_) {}
   });
@@ -7051,7 +7224,7 @@ hydrateConfigFromServer();
 
 // Expose handlers used by inline HTML / template event attributes in ES module mode
 Object.assign(window, {
-  cycleTheme, cycleNightstandStyle, setScreenDimmed, toggleOrientation, toggleEditMode, resetPreset, clearWidgets,
+  cycleTheme, toggleAutoDayNightTheme, cycleNightstandStyle, setScreenDimmed, toggleOrientation, toggleEditMode, resetPreset, clearWidgets,
   openModal, closeModal, showScreen,
   loadWeather, openWeatherModal, openLocationPicker, toggleLocationDrawer,
   onLocationSearchInput, selectLocationFromEl, selectLocation, useBrowserLocation,
@@ -7064,6 +7237,9 @@ Object.assign(window, {
   refreshCalendarAndFlights, shiftCalendarMonth, jumpCalendarToday, selectCalendarDay,
   addTrackedFlight, removeTrackedFlight, renameTrackedFlight,
   openNetworkModal, runNetworkTest, loadNetworkStatus,
+  createTimer, timerAction,
+  toggleVoiceAsk, cancelVoiceOverlay, saveGeminiVoiceKey, clearGeminiVoiceKey, testGeminiVoiceKey, testGeminiTtsVoice, saveVoiceLanguage, saveVoicePreferences,
+  saveWakewordPhrase, toggleWakewordEnabled, updateWakewordThreshold,
   placeSelectedWidget, removeWidget, toggleWidgetActionDock, refreshWidgetWithSpin,
   setPolestarMorphMode, setSpotifyMorphMode, cyclePolestarMorphMode, cycleSpotifyMorphMode,
   openPolestarModal, refreshPolestar, connectPolestar, disconnectPolestar,
@@ -7113,16 +7289,17 @@ setInterval(() => {
 let kioskMotionPollTimer = null;
 let kioskBrightnessPreviewTimer = null;
 
+function setText(id, text) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+}
+
 function updateKioskMotionLabels() {
   const thresh = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-thresh"))?.value ?? 6);
   const idle = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-idle"))?.value ?? 60);
   const active = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-active"))?.value ?? 80);
   const dim = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-dim"))?.value ?? 5);
   const night = Number(/** @type {HTMLInputElement|null} */ (document.getElementById("kiosk-sl-night"))?.value ?? 25);
-  const setText = (id, text) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = text;
-  };
   setText("kiosk-lbl-thresh", String(thresh));
   setText("kiosk-thresh-readout", String(thresh));
   setText("kiosk-lbl-idle", `${idle}s`);
@@ -7270,6 +7447,8 @@ function syncSettingsUi() {
   if (perfBtn) perfBtn.textContent = document.documentElement.classList.contains("low-power") ? "⚡ On" : "Off";
   const sleepBtn = document.getElementById("settings-sleep-btn");
   if (sleepBtn) sleepBtn.textContent = NIGHTSTAND_STYLE_NAMES[NIGHTSTAND_STYLES[nightstandStyleIdx]] || "Minimal Digital";
+  const autoThemeBtn = document.getElementById("settings-auto-theme-btn");
+  if (autoThemeBtn) autoThemeBtn.textContent = isAutoDayNightThemeEnabled() ? "On (Sunrise / Sunset)" : "Off";
   const cityEl = document.getElementById("settings-city-label");
   if (cityEl) cityEl.textContent = currentCityName();
   const verEl = document.getElementById("settings-build-version");
@@ -7338,6 +7517,9 @@ function setSettingsTab(tab) {
     startKioskMotionPolling();
   } else {
     stopKioskMotionPolling();
+  }
+  if (activeSettingsTab === "voice") {
+    loadVoiceSettingsUi();
   }
 }
 
@@ -7733,6 +7915,11 @@ function setScreenDimmed(dimmed) {
   document.documentElement.classList.toggle("is-dimmed", next);
   if (!next) {
     document.documentElement.classList.remove("is-nightstand-preview");
+    const overlay = document.getElementById("nightstand-overlay");
+    if (overlay) {
+      overlay.style.setProperty("--ns-shift-x", "0px");
+      overlay.style.setProperty("--ns-shift-y", "0px");
+    }
   }
   const overlay = document.getElementById("nightstand-overlay");
   if (overlay) overlay.setAttribute("aria-hidden", next ? "false" : "true");
@@ -7743,6 +7930,55 @@ function setScreenDimmed(dimmed) {
     updateNightstandDisplay();
   }
 }
+
+let lastKioskInteractionAt = Date.now();
+const kioskPageLoadedAt = Date.now();
+["pointerdown", "keydown"].forEach((evt) => {
+  window.addEventListener(evt, () => { lastKioskInteractionAt = Date.now(); }, { passive: true });
+});
+
+setInterval(() => {
+  // 1. Auto-return to Home after 90s idle
+  if (Date.now() - lastKioskInteractionAt >= 90_000) {
+    if (document.getElementById("modal-settings")?.classList.contains("open")) {
+      closeSettingsModal();
+    }
+    qsa(".modal.open").forEach((m) => closeModal(m.id));
+    if (editMode) toggleEditMode(false);
+    const home = document.getElementById("screen-home");
+    if (home && !home.classList.contains("active")) {
+      showScreen("home");
+    }
+  }
+  // 2. Refresh hero next-event pill
+  updateHeroNextEvent();
+  // 3. Scheduled quiet reload at 04:00 AM when dimmed and up > 6h
+  const now = new Date();
+  if (
+    window.__mmScreenDimmed &&
+    now.getHours() === 4 &&
+    now.getMinutes() < 15 &&
+    Date.now() - kioskPageLoadedAt > 6 * 3600 * 1000
+  ) {
+    window.location.reload();
+  }
+}, 15_000);
+
+// Subtle pixel-shift every 3 minutes in Nightstand Mode to prevent burn-in
+const NS_SHIFT_OFFSETS = [
+  [0, 0], [6, 4], [-5, 7], [8, -4], [-7, -5], [4, 8], [-8, 3], [5, -7],
+];
+let nsShiftIdx = 0;
+setInterval(() => {
+  if (!window.__mmScreenDimmed) return;
+  nsShiftIdx = (nsShiftIdx + 1) % NS_SHIFT_OFFSETS.length;
+  const [dx, dy] = NS_SHIFT_OFFSETS[nsShiftIdx];
+  const overlay = document.getElementById("nightstand-overlay");
+  if (overlay) {
+    overlay.style.setProperty("--ns-shift-x", `${dx}px`);
+    overlay.style.setProperty("--ns-shift-y", `${dy}px`);
+  }
+}, 180_000);
 
 let knownServerBootId = null;
 window.__mmScreenDimmed = false;
@@ -7779,3 +8015,861 @@ async function checkServerVersion() {
 }
 checkServerVersion();
 setInterval(checkServerVersion, 15000);
+
+// --- Timers ---
+liveData.timers = [];
+const chimePlayedTimerIds = new Set();
+
+function getTimerRemainingSecs(t) {
+  if (!t) return 0;
+  if (t.finished) return 0;
+  if (t.paused || !t.ends_at_ms) return Math.max(0, Number(t.remaining_secs || 0));
+  return Math.max(0, Math.ceil((t.ends_at_ms - Date.now()) / 1000));
+}
+
+function formatTimerClock(secs) {
+  const s = Math.max(0, Math.floor(secs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function playTimerChime() {
+  try {
+    const Ctx = window.AudioContext || /** @type {any} */ (window).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    [880, 1174.66].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const start = ctx.currentTime + idx * 0.16;
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.55);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.6);
+    });
+  } catch (_) {}
+}
+
+function applyTimers(timers) {
+  liveData.timers = Array.isArray(timers) ? timers : [];
+  for (const t of liveData.timers) {
+    if ((t.finished || getTimerRemainingSecs(t) === 0) && !chimePlayedTimerIds.has(t.id)) {
+      chimePlayedTimerIds.add(t.id);
+      playTimerChime();
+      window.showToast?.(`⏰ ${t.label || "Timer"} finished!`, "info");
+    }
+  }
+  refreshWidgetsOfType("timer");
+}
+
+async function loadTimers() {
+  try {
+    const res = await fetch("/api/timers");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.ok) applyTimers(data.timers);
+  } catch (_) {}
+}
+
+async function createTimer(seconds, label = "Timer") {
+  try {
+    const res = await fetch("/api/timers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seconds, label }),
+    });
+    const data = await res.json();
+    if (data?.ok) applyTimers(data.timers);
+  } catch (_) {}
+}
+
+async function timerAction(id, action, seconds) {
+  try {
+    const res = await fetch("/api/timers/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, action, seconds }),
+    });
+    const data = await res.json();
+    if (data?.ok) applyTimers(data.timers);
+  } catch (_) {}
+}
+
+setInterval(() => {
+  if (!liveData.timers || !liveData.timers.length) return;
+  let needsRefresh = false;
+  for (const t of liveData.timers) {
+    if (!t.paused && !t.finished) {
+      needsRefresh = true;
+      if (getTimerRemainingSecs(t) === 0 && !chimePlayedTimerIds.has(t.id)) {
+        chimePlayedTimerIds.add(t.id);
+        t.finished = true;
+        playTimerChime();
+        window.showToast?.(`⏰ ${t.label || "Timer"} finished!`, "info");
+      }
+    }
+  }
+  if (needsRefresh) refreshWidgetsOfType("timer");
+}, 1000);
+
+loadTimers();
+
+function requestMicPermissionOnLoad() {
+  if (!navigator.mediaDevices?.getUserMedia) return;
+  navigator.mediaDevices
+    .getUserMedia({ audio: true })
+    .then((stream) => {
+      stream.getTracks().forEach((t) => t.stop());
+    })
+    .catch(() => {});
+}
+requestMicPermissionOnLoad();
+
+// --- Gemini Voice Assistant ---
+let voiceRecorder = null;
+let voiceRecordChunks = [];
+let voiceRecordStream = null;
+let voiceReplyTimer = null;
+let voiceAudioCtx = null;
+let voiceVadRaf = null;
+let voiceMaxTimer = null;
+let voiceCurrentAudio = null;
+let voiceStatusPollTimer = null;
+
+function getVoiceAudioCtx() {
+  const Ctx = window.AudioContext || /** @type {any} */ (window).webkitAudioContext;
+  if (!Ctx) return null;
+  if (!voiceAudioCtx || voiceAudioCtx.state === "closed") {
+    voiceAudioCtx = new Ctx();
+  }
+  if (voiceAudioCtx.state === "suspended") {
+    voiceAudioCtx.resume().catch(() => {});
+  }
+  return voiceAudioCtx;
+}
+
+function playVoiceCue(kind) {
+  try {
+    const ctx = getVoiceAudioCtx();
+    if (!ctx) return;
+    const tones = kind === "listening" ? [523.25, 783.99] : [659.25, 523.25];
+    tones.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const start = ctx.currentTime + idx * 0.08;
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.14, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.18);
+    });
+  } catch (_) {}
+}
+
+function setVoiceButtonState(mode) {
+  const btn = document.getElementById("hero-voice-btn");
+  const icon = document.getElementById("hero-voice-icon");
+  const lbl = document.getElementById("hero-voice-label");
+  if (!btn || !lbl) return;
+  btn.classList.remove("is-starting", "is-listening", "is-thinking", "is-speaking");
+  btn.style.removeProperty("--voice-level");
+  if (mode === "starting") {
+    btn.classList.add("is-starting");
+    if (icon) icon.textContent = "🎙";
+    lbl.textContent = "Starting…";
+  } else if (mode === "listening") {
+    btn.classList.add("is-listening");
+    if (icon) icon.textContent = "●";
+    lbl.textContent = "Listening…";
+  } else if (mode === "thinking") {
+    btn.classList.add("is-thinking");
+    if (icon) icon.textContent = "✦";
+    lbl.textContent = "Thinking…";
+  } else if (mode === "speaking") {
+    btn.classList.add("is-speaking");
+    if (icon) icon.textContent = "🔊";
+    lbl.textContent = "Speaking…";
+  } else {
+    if (icon) icon.textContent = "🎙";
+    lbl.textContent = "Ask";
+  }
+}
+
+function showVoiceReplyPill(text, isError = false) {
+  const el = document.getElementById("hero-voice-reply");
+  if (!el || !text) return;
+  el.classList.toggle("is-error", Boolean(isError));
+  el.textContent = isError ? `⚠ ${text}` : `🔊 ${text}`;
+  el.style.display = "";
+  if (voiceReplyTimer) clearTimeout(voiceReplyTimer);
+  voiceReplyTimer = setTimeout(() => { el.style.display = "none"; }, isError ? 9000 : 14000);
+}
+
+function speakBrowserFallback(text) {
+  try {
+    if (!text || !("speechSynthesis" in window)) return false;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.onstart = () => setVoiceButtonState("speaking");
+    u.onend = () => setVoiceButtonState("idle");
+    u.onerror = () => setVoiceButtonState("idle");
+    window.speechSynthesis.speak(u);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+let voiceWs = null;
+let voiceProcNode = null;
+let voiceMediaSource = null;
+let voiceOverlayHideTimer = null;
+let voiceLastTranscript = "";
+
+function showVoiceOverlay(mode, transcript, reply, isError = false) {
+  const overlay = document.getElementById("voice-dim-overlay");
+  const ring = document.getElementById("voice-overlay-ring");
+  const status = document.getElementById("voice-overlay-status");
+  const txEl = document.getElementById("voice-overlay-transcript");
+  const replyEl = document.getElementById("voice-overlay-reply");
+  if (!overlay) return;
+  if (voiceOverlayHideTimer) {
+    clearTimeout(voiceOverlayHideTimer);
+    voiceOverlayHideTimer = null;
+  }
+  overlay.style.display = "flex";
+  if (ring) {
+    ring.className = "voice-rec-ring" + (mode === "thinking" ? " thinking" : mode === "speaking" ? " speaking" : "");
+  }
+  if (status) {
+    status.textContent =
+      mode === "starting" ? "Starting mic…" :
+      mode === "listening" ? "Listening…" :
+      mode === "thinking" ? "Thinking…" :
+      mode === "speaking" ? "Speaking…" :
+      mode === "error" ? "Error" : "Ready";
+  }
+  const cancelBtn = overlay.querySelector(".voice-overlay-cancel");
+  if (cancelBtn) {
+    cancelBtn.textContent = mode === "speaking" ? "Tap anywhere to dismiss" : "Tap anywhere to cancel";
+  }
+  if (txEl) {
+    if (transcript) {
+      voiceLastTranscript = transcript;
+      txEl.textContent = `“${transcript}”`;
+      txEl.classList.toggle("is-interim", mode === "listening");
+    } else if (mode === "listening" || mode === "starting") {
+      voiceLastTranscript = "";
+      txEl.textContent = "Speak now…";
+      txEl.classList.add("is-interim");
+    }
+  }
+  if (replyEl) {
+    if (reply) {
+      replyEl.textContent = reply;
+      replyEl.classList.toggle("is-error", Boolean(isError));
+      replyEl.style.display = "";
+    } else {
+      replyEl.style.display = "none";
+    }
+  }
+}
+
+function hideVoiceOverlay() {
+  if (voiceOverlayHideTimer) {
+    clearTimeout(voiceOverlayHideTimer);
+    voiceOverlayHideTimer = null;
+  }
+  const overlay = document.getElementById("voice-dim-overlay");
+  if (overlay) overlay.style.display = "none";
+  voiceLastTranscript = "";
+}
+
+function scheduleVoiceOverlayHide(ms = 3500) {
+  if (voiceOverlayHideTimer) clearTimeout(voiceOverlayHideTimer);
+  voiceOverlayHideTimer = setTimeout(() => hideVoiceOverlay(), ms);
+}
+
+function cleanupVoiceStreamCapture() {
+  stopVoiceVad();
+  try { voiceProcNode?.disconnect(); } catch (_) {}
+  try { voiceMediaSource?.disconnect(); } catch (_) {}
+  voiceProcNode = null;
+  voiceMediaSource = null;
+  if (voiceRecordStream) {
+    voiceRecordStream.getTracks().forEach((t) => t.stop());
+    voiceRecordStream = null;
+  }
+}
+
+function cancelVoiceOverlay(ev) {
+  if (ev && ev.target !== ev.currentTarget && !ev.currentTarget.classList?.contains("voice-overlay-cancel")) return;
+  // If the assistant is currently speaking, dismiss the overlay without cutting off the voice
+  const isSpeaking = Boolean(voiceCurrentAudio) || Boolean(window.speechSynthesis?.speaking);
+  if (isSpeaking) {
+    hideVoiceOverlay();
+    return;
+  }
+  if (voiceWs) {
+    try { voiceWs.close(); } catch (_) {}
+    voiceWs = null;
+  }
+  if (voiceRecorder && voiceRecorder.state === "recording") {
+    try { voiceRecorder.onstop = null; voiceRecorder.stop(); } catch (_) {}
+    voiceRecorder = null;
+  }
+  cleanupVoiceStreamCapture();
+  notifyVoiceBusy(false);
+  setVoiceButtonState("idle");
+  hideVoiceOverlay();
+}
+
+function downsampleTo16kI16(floatSamples, srcRate) {
+  if (!srcRate || srcRate === 16000) {
+    const out = new Int16Array(floatSamples.length);
+    for (let i = 0; i < floatSamples.length; i++) {
+      const s = Math.max(-1, Math.min(1, floatSamples[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = srcRate / 16000;
+  const outLen = Math.floor(floatSamples.length / ratio);
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = floatSamples[idx] || 0;
+    const b = floatSamples[idx + 1] ?? a;
+    const s = Math.max(-1, Math.min(1, a + (b - a) * frac));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+let voiceLastPlayedKey = "";
+let voiceLastPlayedAt = 0;
+
+function handleVoiceResponsePayload(data) {
+  if (!data) return;
+  const dedupeKey = `${data.reply || ""}:${(data.audio_wav_base64 || "").slice(0, 32)}`;
+  const now = Date.now();
+  if (dedupeKey && dedupeKey === voiceLastPlayedKey && now - voiceLastPlayedAt < 2000) {
+    return;
+  }
+  voiceLastPlayedKey = dedupeKey;
+  voiceLastPlayedAt = now;
+
+  if (data.reply) {
+    showVoiceReplyPill(data.reply, false);
+    showVoiceOverlay("speaking", voiceLastTranscript, data.reply, false);
+  }
+  const ttsEnabled = localStorage.getItem("mm_voice_tts_enabled") !== "off";
+  if (data.audio_wav_base64) {
+    try {
+      try { window.speechSynthesis?.cancel(); } catch (_) {}
+      if (voiceCurrentAudio) {
+        voiceCurrentAudio.pause();
+        voiceCurrentAudio.src = "";
+        voiceCurrentAudio = null;
+      }
+      const audio = new Audio(`data:audio/wav;base64,${data.audio_wav_base64}`);
+      voiceCurrentAudio = audio;
+      setVoiceButtonState("speaking");
+      audio.onended = () => {
+        if (voiceCurrentAudio === audio) voiceCurrentAudio = null;
+        setVoiceButtonState("idle");
+        scheduleVoiceOverlayHide(1800);
+      };
+      audio.onerror = () => {
+        if (voiceCurrentAudio === audio) voiceCurrentAudio = null;
+        setVoiceButtonState("idle");
+        scheduleVoiceOverlayHide(2500);
+      };
+      audio.play().catch((err) => {
+        setVoiceButtonState("idle");
+        if (!speakBrowserFallback(data.reply)) {
+          window.showToast?.(`Audio playback blocked: ${err?.message || "check speaker/autoplay"}`, "error");
+          scheduleVoiceOverlayHide(3500);
+        }
+      });
+      return;
+    } catch (_) {
+      setVoiceButtonState("idle");
+    }
+  } else if (ttsEnabled && data.reply) {
+    if (data.tts_error) {
+      console.warn("[voice] Gemini TTS failed, using browser speech fallback:", data.tts_error);
+    }
+    if (speakBrowserFallback(data.reply)) return;
+  }
+  setVoiceButtonState("idle");
+  scheduleVoiceOverlayHide(3500);
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const s = String(reader.result || "");
+      const idx = s.indexOf(",");
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function notifyVoiceBusy(busy) {
+  fetch("/api/voice/busy", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ busy: Boolean(busy) }),
+  }).catch(() => {});
+}
+
+async function sendVoiceAskPayload(payload) {
+  setVoiceButtonState("thinking");
+  showVoiceOverlay("thinking", payload.text || voiceLastTranscript, null);
+  playVoiceCue("thinking");
+  notifyVoiceBusy(true);
+  try {
+    const ttsEnabled = localStorage.getItem("mm_voice_tts_enabled") !== "off";
+    const voice = localStorage.getItem("mm_voice_tts_voice") || "Kore";
+    const rawTools = localStorage.getItem("mm_voice_tools");
+    const enabled_tools = rawTools ? JSON.parse(rawTools) : undefined;
+    const res = await fetch("/api/voice/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, tts: ttsEnabled, voice, enabled_tools }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      const msg = data.error || "Voice request failed";
+      window.showToast?.(msg, "error");
+      showVoiceReplyPill(msg, true);
+      showVoiceOverlay("error", payload.text || voiceLastTranscript, msg, true);
+      setVoiceButtonState("idle");
+      scheduleVoiceOverlayHide(4500);
+    } else {
+      handleVoiceResponsePayload(data);
+    }
+  } catch (e) {
+    const msg = `Voice error: ${e instanceof Error ? e.message : "network error"}`;
+    window.showToast?.(msg, "error");
+    showVoiceReplyPill(msg, true);
+    showVoiceOverlay("error", payload.text || voiceLastTranscript, msg, true);
+    setVoiceButtonState("idle");
+    scheduleVoiceOverlayHide(4500);
+  } finally {
+    notifyVoiceBusy(false);
+  }
+}
+
+async function sendVoiceAudioBlob(blob, mimeType) {
+  const audio_base64 = await blobToBase64(blob);
+  await sendVoiceAskPayload({ audio_base64, mime_type: mimeType });
+}
+
+function stopVoiceVad() {
+  if (voiceVadRaf) {
+    cancelAnimationFrame(voiceVadRaf);
+    voiceVadRaf = null;
+  }
+  if (voiceMaxTimer) {
+    clearTimeout(voiceMaxTimer);
+    voiceMaxTimer = null;
+  }
+}
+
+async function toggleVoiceAsk() {
+  if (voiceCurrentAudio) {
+    voiceCurrentAudio.pause();
+    voiceCurrentAudio = null;
+    setVoiceButtonState("idle");
+    hideVoiceOverlay();
+    return;
+  }
+  if (voiceWs && voiceWs.readyState === WebSocket.OPEN) {
+    try { voiceWs.send(JSON.stringify({ type: "stop" })); } catch (_) {}
+    cleanupVoiceStreamCapture();
+    return;
+  }
+  if (voiceRecorder && voiceRecorder.state === "recording") {
+    stopVoiceVad();
+    voiceRecorder.stop();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    window.showToast?.("Microphone not available in this browser context", "error");
+    showVoiceReplyPill("Microphone not available", true);
+    return;
+  }
+
+  setVoiceButtonState("starting");
+  showVoiceOverlay("starting", "", null);
+  const ctx = getVoiceAudioCtx();
+  try {
+    voiceRecordStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const lang = localStorage.getItem("mm_voice_language") || "en";
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${wsProto}//${location.host}/api/voice/stream?lang=${encodeURIComponent(lang)}`);
+    ws.binaryType = "arraybuffer";
+    voiceWs = ws;
+
+    let wsReady = false;
+    let finishing = false;
+
+    const finishWs = () => {
+      if (finishing) return;
+      finishing = true;
+      cleanupVoiceStreamCapture();
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ type: "stop" })); } catch (_) {}
+      }
+    };
+
+    ws.onopen = () => {
+      wsReady = true;
+      setVoiceButtonState("listening");
+      showVoiceOverlay("listening", "", null);
+      playVoiceCue("listening");
+      notifyVoiceBusy(true);
+
+      const audioCtx = ctx || getVoiceAudioCtx();
+      if (!audioCtx) {
+        finishWs();
+        return;
+      }
+      voiceMediaSource = audioCtx.createMediaStreamSource(voiceRecordStream);
+      voiceProcNode = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      const startedAt = performance.now();
+      let heardSpeech = false;
+      let silenceSince = 0;
+      const btn = document.getElementById("hero-voice-btn");
+
+      voiceProcNode.onaudioprocess = (ev) => {
+        if (ev.outputBuffer) ev.outputBuffer.getChannelData(0).fill(0);
+        if (finishing || ws.readyState !== WebSocket.OPEN) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / input.length);
+        if (btn) btn.style.setProperty("--voice-level", Math.min(1, rms * 10).toFixed(2));
+
+        const pcm = downsampleTo16kI16(input, audioCtx.sampleRate);
+        ws.send(pcm.buffer);
+
+        const elapsed = performance.now() - startedAt;
+        if (rms > 0.015) {
+          heardSpeech = true;
+          silenceSince = 0;
+        } else if (heardSpeech && elapsed > 1500) {
+          if (!silenceSince) silenceSince = performance.now();
+          else if (performance.now() - silenceSince > 2200) {
+            finishWs();
+          }
+        }
+      };
+      voiceMediaSource.connect(voiceProcNode);
+      voiceProcNode.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+      voiceMaxTimer = setTimeout(() => finishWs(), 15000);
+    };
+
+    ws.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data || "{}"));
+        if (msg.type === "partial" && msg.text) {
+          showVoiceOverlay("listening", msg.text, null);
+        } else if (msg.type === "done") {
+          voiceWs = null;
+          try { ws.close(); } catch (_) {}
+          const text = (msg.text || "").trim();
+          if (text) {
+            await sendVoiceAskPayload({ text });
+          } else {
+            setVoiceButtonState("idle");
+            notifyVoiceBusy(false);
+            hideVoiceOverlay();
+          }
+        } else if (msg.type === "error") {
+          voiceWs = null;
+          try { ws.close(); } catch (_) {}
+          cleanupVoiceStreamCapture();
+          window.showToast?.(msg.error || "Speech recognition error", "error");
+          setVoiceButtonState("idle");
+          notifyVoiceBusy(false);
+          hideVoiceOverlay();
+        }
+      } catch (_) {}
+    };
+
+    ws.onerror = () => {
+      if (!wsReady) {
+        voiceWs = null;
+        cleanupVoiceStreamCapture();
+        setVoiceButtonState("idle");
+        hideVoiceOverlay();
+      }
+    };
+  } catch (e) {
+    cleanupVoiceStreamCapture();
+    setVoiceButtonState("idle");
+    hideVoiceOverlay();
+    window.showToast?.("Microphone permission denied", "error");
+    showVoiceReplyPill("Microphone permission denied", true);
+  }
+}
+
+async function loadVoiceSettingsUi() {
+  const keyInput = getInput("voice-gemini-key");
+  if (keyInput) keyInput.value = localStorage.getItem("mm_gemini_api_key") || "";
+  const langSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("voice-lang-select"));
+  if (langSel) langSel.value = localStorage.getItem("mm_voice_language") || "en";
+  const ttsSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("voice-tts-select"));
+  if (ttsSel) ttsSel.value = localStorage.getItem("mm_voice_tts_voice") || "Kore";
+  const ttsChk = /** @type {HTMLInputElement | null} */ (document.getElementById("voice-tts-enabled"));
+  if (ttsChk) ttsChk.checked = localStorage.getItem("mm_voice_tts_enabled") !== "off";
+  const rawTools = localStorage.getItem("mm_voice_tools");
+  const enabled = rawTools ? JSON.parse(rawTools) : null;
+  qsa(".voice-tool-chk").forEach((el) => {
+    const chk = /** @type {HTMLInputElement} */ (el);
+    chk.checked = !enabled || enabled.includes(chk.value);
+  });
+  const wwPhrase = getInput("voice-wakeword-phrase");
+  if (wwPhrase) wwPhrase.value = localStorage.getItem("mm_voice_wakeword_phrase") || "";
+  const wwChk = /** @type {HTMLInputElement | null} */ (document.getElementById("voice-wakeword-enabled"));
+  if (wwChk) wwChk.checked = localStorage.getItem("mm_voice_wakeword_enabled") === "on";
+  const wwThresh = /** @type {HTMLInputElement | null} */ (document.getElementById("voice-wakeword-thresh"));
+  const savedThresh = localStorage.getItem("mm_voice_wakeword_threshold") || "0.40";
+  if (wwThresh) wwThresh.value = savedThresh;
+  setText("voice-wakeword-thresh-lbl", Number(savedThresh).toFixed(2));
+  await refreshVoiceStatusUi();
+  if (voiceStatusPollTimer) clearInterval(voiceStatusPollTimer);
+  voiceStatusPollTimer = setInterval(() => {
+    const tab = document.getElementById("settings-tab-voice");
+    if (!tab || !tab.classList.contains("active")) {
+      clearInterval(voiceStatusPollTimer);
+      voiceStatusPollTimer = null;
+      return;
+    }
+    refreshVoiceStatusUi();
+  }, 600);
+}
+
+async function refreshVoiceStatusUi() {
+  try {
+    const res = await fetch("/api/voice/status");
+    const st = await res.json();
+    const ww = st.wakeword || {};
+    const progWrap = document.getElementById("voice-model-progress-wrap");
+    const progLbl = document.getElementById("voice-model-progress-label");
+    const progPct = document.getElementById("voice-model-progress-pct");
+    const progBar = document.getElementById("voice-model-progress-bar");
+    if (progWrap) {
+      if (ww.downloading) {
+        const pct = Math.max(0, Math.min(100, Number(ww.download_progress || 0)));
+        progWrap.style.display = "flex";
+        if (progLbl) progLbl.textContent = ww.download_stage || "Downloading speech model…";
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progBar) progBar.style.width = `${pct}%`;
+      } else {
+        progWrap.style.display = "none";
+      }
+    }
+    const pill = document.getElementById("voice-wakeword-pill");
+    if (pill) {
+      pill.textContent = ww.downloading
+        ? `Downloading (${ww.download_progress || 0}%)`
+        : (ww.running ? "Wake Word: Listening" : (ww.last_error ? "Wake Word: Error" : "Wake Word: Off"));
+      pill.style.color = ww.downloading ? "#38bdf8" : (ww.running ? "#34d399" : (ww.last_error ? "#f87171" : ""));
+    }
+    const wwStatus = document.getElementById("voice-wakeword-status");
+    if (wwStatus) {
+      if (ww.downloading) wwStatus.textContent = ww.download_stage || "Downloading speech model…";
+      else if (ww.last_error) wwStatus.textContent = `✕ ${ww.last_error}`;
+      else if (ww.running) {
+        const micPart = typeof ww.mic_rms === "number" ? ` · mic ${(ww.mic_rms * 100).toFixed(1)}%` : "";
+        wwStatus.textContent = `Listening for "${ww.phrase || "wake word"}" via Vosk${micPart}`;
+      } else if (ww.model_ready) wwStatus.textContent = "Vosk model ready — enter a phrase and toggle on.";
+      else wwStatus.textContent = "Speech model will download automatically when selected.";
+    }
+    const statusEl = document.getElementById("voice-key-status");
+    if (statusEl && !statusEl.textContent) {
+      statusEl.textContent = st.configured ? "API key configured on server." : "No Gemini API key configured yet.";
+    }
+  } catch (_) {}
+}
+
+async function saveWakewordPhrase() {
+  const phrase = (getInput("voice-wakeword-phrase")?.value || "").trim();
+  if (!phrase) {
+    window.showToast?.("Enter a wake word phrase first", "error");
+    return;
+  }
+  setText("voice-wakeword-status", "Loading Vosk & saving phrase…");
+  localStorage.setItem("mm_voice_wakeword_phrase", phrase);
+  try {
+    const enabled = /** @type {HTMLInputElement | null} */ (document.getElementById("voice-wakeword-enabled"))?.checked ?? false;
+    const res = await fetch("/api/voice/wakeword", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phrase, enabled }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setText("voice-wakeword-status", `✕ ${data.error || "Failed to generate wake word"}`);
+      return;
+    }
+    window.showToast?.(`Wake word "${phrase}" ready`, "success");
+    loadVoiceSettingsUi();
+  } catch (_) {
+    setText("voice-wakeword-status", "✕ Network error");
+  }
+}
+
+async function toggleWakewordEnabled() {
+  const enabled = /** @type {HTMLInputElement | null} */ (document.getElementById("voice-wakeword-enabled"))?.checked ?? false;
+  localStorage.setItem("mm_voice_wakeword_enabled", enabled ? "on" : "off");
+  try {
+    const res = await fetch("/api/voice/wakeword", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      window.showToast?.(data.error || "Failed to toggle wake word", "error");
+    }
+    loadVoiceSettingsUi();
+  } catch (_) {}
+}
+
+async function updateWakewordThreshold(val) {
+  const num = Number(val);
+  setText("voice-wakeword-thresh-lbl", num.toFixed(2));
+  localStorage.setItem("mm_voice_wakeword_threshold", num.toFixed(2));
+  try {
+    await fetch("/api/voice/wakeword", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threshold: num }),
+    });
+  } catch (_) {}
+}
+
+function saveGeminiVoiceKey() {
+  const keyInput = getInput("voice-gemini-key");
+  const val = (keyInput?.value || "").trim();
+  if (!val) {
+    clearGeminiVoiceKey();
+    return;
+  }
+  localStorage.setItem("mm_gemini_api_key", val);
+  setText("voice-key-status", "Saved to ~/.mm-dashboard/config.json");
+  window.showToast?.("Gemini API key saved", "success");
+}
+
+function clearGeminiVoiceKey() {
+  localStorage.removeItem("mm_gemini_api_key");
+  const keyInput = getInput("voice-gemini-key");
+  if (keyInput) keyInput.value = "";
+  setText("voice-key-status", "API key cleared.");
+}
+
+async function testGeminiVoiceKey() {
+  const keyInput = getInput("voice-gemini-key");
+  const val = (keyInput?.value || "").trim();
+  setText("voice-key-status", "Testing Gemini API key…");
+  try {
+    const res = await fetch("/api/voice/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: val || undefined }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      setText("voice-key-status", `✓ Connected (${data.message})`);
+      if (val) localStorage.setItem("mm_gemini_api_key", val);
+    } else {
+      setText("voice-key-status", `✕ ${data.error || "Test failed"}`);
+    }
+  } catch (e) {
+    setText("voice-key-status", "✕ Network error");
+  }
+}
+
+async function testGeminiTtsVoice() {
+  const voice = /** @type {HTMLSelectElement | null} */ (document.getElementById("voice-tts-select"))?.value || "Kore";
+  const api_key = (getInput("voice-gemini-key")?.value || "").trim() || undefined;
+  window.showToast?.(`Testing ${voice} voice…`, "info");
+  try {
+    const res = await fetch("/api/voice/tts_test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice, api_key }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      handleVoiceResponsePayload(data);
+    } else {
+      window.showToast?.(data.error || "TTS test failed", "error");
+    }
+  } catch (e) {
+    window.showToast?.(`TTS network error: ${e instanceof Error ? e.message : "unknown"}`, "error");
+  }
+}
+
+async function saveVoiceLanguage() {
+  const langSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("voice-lang-select"));
+  const language = langSel?.value || "en";
+  localStorage.setItem("mm_voice_language", language);
+  try {
+    const res = await fetch("/api/voice/wakeword", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      window.showToast?.(data.error || "Failed to switch speech language", "error");
+    } else {
+      const ww = data.wakeword || {};
+      if (ww.downloading) {
+        window.showToast?.(`Downloading ${language === "nl" ? "Dutch" : "English"} speech model…`, "info");
+      } else {
+        window.showToast?.(`Speech language: ${language === "nl" ? "Nederlands" : "English"}`, "success");
+      }
+      refreshVoiceStatusUi();
+    }
+  } catch (_) {}
+}
+
+function saveVoicePreferences() {
+  const langSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("voice-lang-select"));
+  if (langSel) langSel.value = localStorage.getItem("mm_voice_language") || "en";
+  const ttsSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("voice-tts-select"));
+  if (ttsSel) localStorage.setItem("mm_voice_tts_voice", ttsSel.value);
+  const ttsChk = /** @type {HTMLInputElement | null} */ (document.getElementById("voice-tts-enabled"));
+  if (ttsChk) localStorage.setItem("mm_voice_tts_enabled", ttsChk.checked ? "on" : "off");
+  const tools = qsa(".voice-tool-chk")
+    .filter((el) => /** @type {HTMLInputElement} */ (el).checked)
+    .map((el) => /** @type {HTMLInputElement} */ (el).value);
+  localStorage.setItem("mm_voice_tools", JSON.stringify(tools));
+}

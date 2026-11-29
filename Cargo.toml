@@ -8,7 +8,7 @@ edition = "2021"
 linux-kiosk = []
 
 [dependencies]
-axum = "0.7"
+axum = { version = "0.7", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.6", features = ["fs"] }
@@ -27,3 +27,6 @@ tonic = { version = "0.12", default-features = false, features = ["transport", "
 bytes = "1"
 http = "1"
 flate2 = "1"
+cpal = "0.15"
+vosk = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }

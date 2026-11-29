@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MM Home</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/styles.css?v=79" />
+  <link rel="stylesheet" href="/styles.css?v=80" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
 </head>
 <body>
@@ -55,6 +55,7 @@
           <button class="chip" onclick="placeSelectedWidget('printables')">+ Printables</button>
           <button class="chip" onclick="placeSelectedWidget('commute')">+ Commute</button>
           <button class="chip" onclick="placeSelectedWidget('network')">+ Network Speed</button>
+          <button class="chip" onclick="placeSelectedWidget('timer')">+ Timer</button>
         </div>
       </div>
 
@@ -68,11 +69,20 @@
               <span class="live-dot"></span>
               <span id="hero-greeting">Good afternoon</span>
             </span>
-            <button class="hero-pill hero-pill-btn" onclick="openCalendarModal()" title="Open Today's Calendar">
+            <button id="hero-next-event" class="hero-pill hero-pill-btn" style="display:none" onclick="openCalendarModal()" title="Open Today's Calendar">
               <span>Next:</span>
-              <strong>17:30</strong>
-              <span>Pickup Groceries</span>
+              <strong id="hero-next-time">--:--</strong>
+              <span id="hero-next-title">--</span>
             </button>
+            <span id="hero-offline-pill" class="hero-pill hero-offline-pill" style="display:none" title="Connection lost — retrying">
+              <span class="offline-dot"></span>
+              <span>Reconnecting…</span>
+            </span>
+            <button id="hero-voice-btn" type="button" class="hero-pill hero-pill-btn hero-voice-btn" onclick="toggleVoiceAsk()" title="Tap to ask Voice Assistant">
+              <span id="hero-voice-icon">🎙</span>
+              <span id="hero-voice-label">Ask</span>
+            </button>
+            <span id="hero-voice-reply" class="hero-pill hero-voice-reply" style="display:none"></span>
             <div id="corner-actions" class="corner-actions">
               <div class="corner-actions-pill">
                 <button type="button" class="corner-trigger" aria-label="Dashboard menu" title="Dashboard menu" onclick="event.stopPropagation(); toggleCornerActions(this)"><svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg></button>
@@ -1055,6 +1065,7 @@
           <nav class="settings-nav" aria-label="Settings sections">
             <button type="button" class="settings-nav-btn active" data-settings-tab="display" onclick="setSettingsTab('display')">🎨 Display &amp; Layout</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="motion" onclick="setSettingsTab('motion')">📷 Motion &amp; Dimming</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="voice" onclick="setSettingsTab('voice')">🎙 Voice &amp; Assistant</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="location" onclick="setSettingsTab('location')">📍 Location</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="system" onclick="setSettingsTab('system')">⚙ System</button>
           </nav>
@@ -1122,6 +1133,13 @@
                     <div class="muted" style="font-size:11px">Screen appearance while dimmed</div>
                   </div>
                   <button id="settings-sleep-btn" type="button" class="btn-secondary" onclick="cycleNightstandStyle(); syncSettingsUi()">Minimal Digital</button>
+                </div>
+                <div class="settings-row">
+                  <div>
+                    <div class="settings-row-title">Auto Day / Night Theme</div>
+                    <div class="muted" style="font-size:11px">Switch to Daylight after sunrise &amp; dark theme at sunset</div>
+                  </div>
+                  <button id="settings-auto-theme-btn" type="button" class="btn-secondary" onclick="toggleAutoDayNightTheme(); syncSettingsUi()">Off</button>
                 </div>
               </div>
 
@@ -1202,6 +1220,101 @@
               </div>
             </div>
 
+            <!-- Tab: Voice & Assistant -->
+            <div id="settings-tab-voice" class="settings-pane">
+              <div class="bambu-connect-box" style="gap:10px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <div>
+                    <div class="settings-row-title">Gemini Voice Assistant</div>
+                    <div class="muted" style="font-size:11px">Gemini Flash audio + tool calling across widgets</div>
+                  </div>
+                  <span id="voice-wakeword-pill" class="kiosk-motion-pill">Wake Word: Offline</span>
+                </div>
+                <div class="settings-row-title" style="margin-top:4px">Gemini API Key</div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input id="voice-gemini-key" type="password" placeholder="AIza..." style="flex:1;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--border);color:var(--text);font-size:12px" />
+                  <button type="button" class="btn-secondary" onclick="testGeminiVoiceKey()">Test</button>
+                  <button type="button" class="btn-primary" onclick="saveGeminiVoiceKey()">Save</button>
+                  <button type="button" class="btn-secondary" onclick="clearGeminiVoiceKey()">Clear</button>
+                </div>
+                <div id="voice-key-status" class="muted" style="font-size:11px"></div>
+              </div>
+
+              <div class="bambu-connect-box" style="margin-top:12px;gap:10px">
+                <div class="settings-row">
+                  <div>
+                    <div class="settings-row-title">Speech Recognition Language</div>
+                    <div class="muted" style="font-size:11px">Local Vosk STT language (Gemini replies in the language you speak)</div>
+                  </div>
+                  <select id="voice-lang-select" onchange="saveVoiceLanguage()" style="padding:6px 10px;border-radius:9px;background:var(--surface);border:1px solid var(--border);color:var(--text);font-size:12px">
+                    <option value="en">English (US)</option>
+                    <option value="nl">Nederlands (Dutch)</option>
+                  </select>
+                </div>
+                <div id="voice-model-progress-wrap" style="display:none;flex-direction:column;gap:5px;padding:8px 10px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25)">
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px">
+                    <span id="voice-model-progress-label">Downloading speech model…</span>
+                    <strong id="voice-model-progress-pct">0%</strong>
+                  </div>
+                  <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden">
+                    <div id="voice-model-progress-bar" style="height:100%;width:0%;background:var(--accent);border-radius:999px;transition:width 0.25s ease"></div>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div>
+                    <div class="settings-row-title">TTS Voice</div>
+                    <div class="muted" style="font-size:11px">Gemini Flash spoken response voice</div>
+                  </div>
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <select id="voice-tts-select" onchange="saveVoicePreferences()" style="padding:6px 10px;border-radius:9px;background:var(--surface);border:1px solid var(--border);color:var(--text);font-size:12px">
+                      <option value="Kore">Kore (Warm)</option>
+                      <option value="Puck">Puck (Upbeat)</option>
+                      <option value="Charon">Charon (Calm)</option>
+                      <option value="Fenrir">Fenrir (Deep)</option>
+                      <option value="Aoede">Aoede (Clear)</option>
+                    </select>
+                    <button type="button" class="btn-secondary" onclick="testGeminiTtsVoice()">Test Voice</button>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div>
+                    <div class="settings-row-title">Speak Replies Aloud</div>
+                    <div class="muted" style="font-size:11px">Play Gemini TTS audio on the kiosk</div>
+                  </div>
+                  <input id="voice-tts-enabled" type="checkbox" checked onchange="saveVoicePreferences()" style="width:16px;height:16px;accent-color:var(--accent)" />
+                </div>
+              </div>
+
+              <div class="bambu-connect-box" style="margin-top:12px;gap:10px">
+                <div class="settings-row">
+                  <div>
+                    <div class="settings-row-title">Hands-Free Wake Word (Local Vosk STT)</div>
+                    <div class="muted" style="font-size:11px">100% local speech recognition — type any wake phrase</div>
+                  </div>
+                  <input id="voice-wakeword-enabled" type="checkbox" onchange="toggleWakewordEnabled()" style="width:16px;height:16px;accent-color:var(--accent)" />
+                </div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input id="voice-wakeword-phrase" type="text" placeholder="e.g. Hey Mirror" style="flex:1;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--border);color:var(--text);font-size:12px" />
+                  <button type="button" class="btn-primary" onclick="saveWakewordPhrase()">Save Phrase</button>
+                </div>
+                <div id="voice-wakeword-status" class="muted" style="font-size:11px"></div>
+              </div>
+
+              <div class="bambu-connect-box" style="margin-top:12px;gap:8px">
+                <div class="settings-row-title">Connected Widget Tools</div>
+                <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:12px">
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="timers" checked onchange="saveVoicePreferences()" /> Timers</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="polestar" checked onchange="saveVoicePreferences()" /> Polestar 2</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="spotify" checked onchange="saveVoicePreferences()" /> Spotify</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="weather" checked onchange="saveVoicePreferences()" /> Weather</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="calendar" checked onchange="saveVoicePreferences()" /> Calendar</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="bambu" checked onchange="saveVoicePreferences()" /> Bambu A1</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="pihole" checked onchange="saveVoicePreferences()" /> Pi-hole</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="voice-tool-chk" value="network" checked onchange="saveVoicePreferences()" /> Network</label>
+                </div>
+              </div>
+            </div>
+
             <!-- Tab: Location -->
             <div id="settings-tab-location" class="settings-pane">
               <div class="bambu-connect-box" style="gap:10px">
@@ -1237,8 +1350,20 @@
     </div>
   </div>
 
+  <div id="voice-dim-overlay" class="voice-dim-overlay" style="display:none" onclick="cancelVoiceOverlay(event)">
+    <div class="voice-dim-card" onclick="event.stopPropagation()">
+      <div id="voice-overlay-ring" class="voice-rec-ring">
+        <div class="voice-rec-dot"></div>
+      </div>
+      <div id="voice-overlay-status" class="voice-overlay-status">Listening…</div>
+      <div id="voice-overlay-transcript" class="voice-overlay-transcript"></div>
+      <div id="voice-overlay-reply" class="voice-overlay-reply" style="display:none"></div>
+      <button type="button" class="voice-overlay-cancel" onclick="cancelVoiceOverlay()">Tap anywhere to cancel</button>
+    </div>
+  </div>
+
   <script src="/polestar_3d.js?v=39"></script>
   <script src="/stl_viewer.js?v=27"></script>
-  <script type="module" src="/app.js?v=57"></script>
+  <script type="module" src="/app.js?v=63"></script>
 </body>
 </html>

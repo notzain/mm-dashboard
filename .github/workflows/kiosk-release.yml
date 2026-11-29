@@ -18,18 +18,28 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Download libvosk (Linux x86_64)
+        run: |
+          curl -fsSL -o /tmp/vosk-linux.zip "https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-x86_64-0.3.45.zip"
+          unzip -oq /tmp/vosk-linux.zip -d /tmp/vosk-linux
+          mkdir -p vosk-lib
+          cp /tmp/vosk-linux/vosk-linux-x86_64-0.3.45/libvosk.so vosk-lib/libvosk.so
+          rm -rf /tmp/vosk-linux /tmp/vosk-linux.zip
+
       - name: Build mm-dashboard (linux-kiosk)
         env:
           MM_BUILD_SHA: ${{ github.sha }}
+          VOSK_LIB_DIR: ${{ github.workspace }}/vosk-lib
         run: cargo build --release --features linux-kiosk
 
       - name: Package release tarball
         run: |
           mkdir -p dist
           cp target/release/mm-dashboard dist/mm-dashboard
+          cp vosk-lib/libvosk.so dist/libvosk.so
           cp -r frontend dist/frontend
           cp -r assets dist/assets
-          tar -czf mm-dashboard-linux-x86_64.tar.gz -C dist mm-dashboard frontend assets
+          tar -czf mm-dashboard-linux-x86_64.tar.gz -C dist mm-dashboard libvosk.so frontend assets
 
       - name: Publish kiosk-latest release
         uses: softprops/action-gh-release@v2

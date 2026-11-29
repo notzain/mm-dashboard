@@ -28,6 +28,11 @@ struct AppState {
     bambu_mqtt: Arc<RwLock<Option<services::bambu::BambuMqttClient>>>,
     mqtt_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     network: Arc<RwLock<services::network::NetworkState>>,
+    timers: Arc<RwLock<services::timer::TimerManager>>,
+    wakeword: services::wakeword::WakewordService,
+    wakeword_cmd_tx: tokio::sync::mpsc::Sender<String>,
+    wakeword_state_tx: tokio::sync::mpsc::Sender<services::wakeword::VoiceStateUpdate>,
+    wakeword_last_seen_ms: Arc<std::sync::atomic::AtomicI64>,
     events_tx: broadcast::Sender<SseMessage>,
 }
 
@@ -1066,6 +1071,698 @@ async fn api_spotify_like(axum::Json(body): axum::Json<SpotifyLikeBody>) -> Json
     spotify_ok_res(move || services::spotify::set_track_saved(&body.track_id, body.saved)).await
 }
 
+// --- Timers & Gemini Voice Assistant ---
+
+#[derive(Deserialize)]
+struct CreateTimerBody {
+    seconds: u64,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TimerActionBody {
+    #[serde(default)]
+    id: String,
+    action: String,
+    #[serde(default)]
+    seconds: Option<u64>,
+}
+
+fn broadcast_timers(st: &AppState, timers: &[services::timer::TimerItem]) {
+    if let Ok(payload) = serde_json::to_string(&serde_json::json!({ "ok": true, "timers": timers })) {
+        let _ = st.events_tx.send(SseMessage { event: "timer", data: payload });
+    }
+}
+
+async fn api_timers_get(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let timers = st.timers.write().await.snapshot();
+    Json(serde_json::json!({ "ok": true, "timers": timers }))
+}
+
+async fn api_timers_create(
+    State(st): State<AppState>,
+    Json(body): Json<CreateTimerBody>,
+) -> Json<serde_json::Value> {
+    let mut mgr = st.timers.write().await;
+    let timer = mgr.create(body.label, body.seconds);
+    let timers = mgr.snapshot();
+    drop(mgr);
+    broadcast_timers(&st, &timers);
+    Json(serde_json::json!({ "ok": true, "timer": timer, "timers": timers }))
+}
+
+async fn api_timers_action(
+    State(st): State<AppState>,
+    Json(body): Json<TimerActionBody>,
+) -> Json<serde_json::Value> {
+    let mut mgr = st.timers.write().await;
+    match body.action.as_str() {
+        "pause" => { mgr.toggle_pause(&body.id, Some(true)); }
+        "resume" => { mgr.toggle_pause(&body.id, Some(false)); }
+        "toggle" => { mgr.toggle_pause(&body.id, None); }
+        "add" => { mgr.add_seconds(&body.id, body.seconds.unwrap_or(60)); }
+        "cancel" => { mgr.cancel(&body.id); }
+        "cancel_all" => { mgr.cancel_all(); }
+        "clear_finished" => { mgr.clear_finished(); }
+        _ => {}
+    }
+    let timers = mgr.snapshot();
+    drop(mgr);
+    broadcast_timers(&st, &timers);
+    Json(serde_json::json!({ "ok": true, "timers": timers }))
+}
+
+#[derive(Deserialize)]
+struct VoiceAskBody {
+    #[serde(default)]
+    audio_base64: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    tts: Option<bool>,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    enabled_tools: Option<Vec<String>>,
+    #[serde(default)]
+    from_wakeword: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct VoiceTestBody {
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+fn resolve_gemini_api_key() -> Option<String> {
+    if let Ok(v) = std::env::var("GEMINI_API_KEY") {
+        if !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    let cfg = read_dashboard_config();
+    cfg.get("mm_gemini_api_key")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_voice_config_string(key: &str, default_val: &str) -> String {
+    let cfg = read_dashboard_config();
+    cfg.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_val.to_string())
+}
+
+fn resolve_enabled_tools_from_config() -> Option<Vec<String>> {
+    let cfg = read_dashboard_config();
+    let raw = cfg.get("mm_voice_tools")?.as_str()?;
+    serde_json::from_str::<Vec<String>>(raw).ok()
+}
+
+async fn execute_voice_tool(st: &AppState, name: &str, args: &serde_json::Value) -> serde_json::Value {
+    match name {
+        "set_timer" => {
+            let secs = args.get("seconds").and_then(|v| v.as_u64()).unwrap_or(60);
+            let label = args.get("label").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let mut mgr = st.timers.write().await;
+            let timer = mgr.create(label, secs);
+            let timers = mgr.snapshot();
+            drop(mgr);
+            broadcast_timers(st, &timers);
+            serde_json::json!({ "ok": true, "timer": timer })
+        }
+        "control_timer" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+            let mut mgr = st.timers.write().await;
+            let snap = mgr.snapshot();
+            let target_id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| snap.first().map(|t| t.id.clone()))
+                .unwrap_or_default();
+            match action {
+                "pause" => { mgr.toggle_pause(&target_id, Some(true)); }
+                "resume" => { mgr.toggle_pause(&target_id, Some(false)); }
+                "add" => {
+                    let secs = args.get("seconds").and_then(|v| v.as_u64()).unwrap_or(60);
+                    mgr.add_seconds(&target_id, secs);
+                }
+                "cancel" => { mgr.cancel(&target_id); }
+                "cancel_all" => { mgr.cancel_all(); }
+                _ => {}
+            }
+            let timers = mgr.snapshot();
+            drop(mgr);
+            broadcast_timers(st, &timers);
+            serde_json::json!({ "ok": true, "timers": timers })
+        }
+        "get_polestar_status" => {
+            let mut status = tokio::task::spawn_blocking(|| services::polestar::get_status(false))
+                .await
+                .unwrap_or_else(|_| services::polestar::get_status(false));
+            services::polestar::enrich_with_location(&mut status).await;
+            serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({ "error": "unavailable" }))
+        }
+        "get_weather" => {
+            let (def_city, def_lat, def_lon) = services::weather::default_location();
+            let cfg = read_dashboard_config();
+            let (city, lat, lon) = cfg
+                .get("mm_location")
+                .and_then(|v| v.as_str())
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .map(|loc| {
+                    let c = loc.get("name").and_then(|v| v.as_str()).unwrap_or(&def_city).to_string();
+                    let la = loc.get("lat").and_then(|v| v.as_f64()).unwrap_or(def_lat);
+                    let lo = loc.get("lon").and_then(|v| v.as_f64()).unwrap_or(def_lon);
+                    (c, la, lo)
+                })
+                .unwrap_or((def_city, def_lat, def_lon));
+            let w = tokio::task::spawn_blocking(move || services::weather::fetch_weather(lat, lon, &city))
+                .await
+                .ok();
+            serde_json::to_value(w).unwrap_or_else(|_| serde_json::json!({ "error": "weather unavailable" }))
+        }
+        "get_spotify_status" => {
+            let st_sp = tokio::task::spawn_blocking(services::spotify::get_now_playing).await.ok();
+            serde_json::to_value(st_sp).unwrap_or_else(|_| serde_json::json!({ "error": "spotify unavailable" }))
+        }
+        "control_spotify" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("pause").to_string();
+            let res = tokio::task::spawn_blocking(move || services::spotify::player_action(&action))
+                .await
+                .unwrap_or_else(|_| Err("task error".to_string()));
+            match res {
+                Ok(_) => serde_json::json!({ "ok": true }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "get_bambu_status" => {
+            let b = st.bambu.read().await.clone();
+            serde_json::to_value(b).unwrap_or_else(|_| serde_json::json!({ "error": "unavailable" }))
+        }
+        "control_bambu" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let (cmd, light) = match action {
+                "light_on" => ("light", Some(true)),
+                "light_off" => ("light", Some(false)),
+                "pause" => ("pause", None),
+                "resume" => ("resume", None),
+                other => (other, None),
+            };
+            match services::bambu::send_command(&st.bambu_mqtt, &st.bambu, cmd, light).await {
+                Ok(msg) => serde_json::json!({ "ok": true, "message": msg }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "get_calendar_events" => {
+            let cfg = read_dashboard_config();
+            let urls: Vec<String> = cfg
+                .get("mm_calendar_ics_urls")
+                .and_then(|v| v.as_str())
+                .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+                .unwrap_or_default();
+            if urls.is_empty() {
+                serde_json::json!({ "configured": false, "events": [] })
+            } else {
+                let res = tokio::task::spawn_blocking(move || services::calendar::fetch_calendars(&urls, false))
+                    .await
+                    .ok();
+                serde_json::to_value(res).unwrap_or_else(|_| serde_json::json!({ "events": [] }))
+            }
+        }
+        "get_pihole_status" => {
+            let url = std::env::var("PIHOLE_URL").ok();
+            let stats = tokio::task::spawn_blocking(move || services::pihole::fetch_pihole_stats(url.as_deref()))
+                .await
+                .ok();
+            serde_json::to_value(stats).unwrap_or_else(|_| serde_json::json!({ "error": "pihole unavailable" }))
+        }
+        "get_network_status" => {
+            let net = st.network.read().await.clone();
+            serde_json::to_value(net).unwrap_or_else(|_| serde_json::json!({ "error": "unavailable" }))
+        }
+        "set_screen_dimmed" => {
+            let dimmed = args.get("dimmed").and_then(|v| v.as_bool()).unwrap_or(false);
+            let _ = st.events_tx.send(SseMessage {
+                event: "kiosk",
+                data: serde_json::json!({ "dimmed": dimmed }).to_string(),
+            });
+            serde_json::json!({ "ok": true, "dimmed": dimmed })
+        }
+        _ => serde_json::json!({ "error": format!("Unknown tool: {}", name) }),
+    }
+}
+
+#[derive(Deserialize)]
+struct WakewordConfigBody {
+    #[serde(default)]
+    phrase: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+async fn api_voice_wakeword(
+    State(st): State<AppState>,
+    Json(body): Json<WakewordConfigBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if let Some(ref lang) = body.language {
+        let norm = if lang.eq_ignore_ascii_case("nl") { "nl".to_string() } else { "en".to_string() };
+        let ready = services::wakeword::WakewordService::model_dir_for(&norm)
+            .join("conf")
+            .exists();
+        if !ready {
+            // Kick off async download so UI can poll progress bar immediately
+            let ww_svc = st.wakeword.clone();
+            let cmd_tx = st.wakeword_cmd_tx.clone();
+            let state_tx = st.wakeword_state_tx.clone();
+            tokio::spawn(async move {
+                let was_running = ww_svc.status.read().await.running;
+                if ww_svc.set_language(&norm).await.is_ok() && was_running {
+                    ww_svc.stop_listener().await;
+                    ww_svc.start_listener(cmd_tx, state_tx).await;
+                }
+            });
+            let ww = st.wakeword.status.read().await.clone();
+            return (StatusCode::OK, Json(serde_json::json!({ "ok": true, "wakeword": ww })));
+        }
+        if let Err(err) = st.wakeword.set_language(&norm).await {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": err })),
+            );
+        }
+        // Restart wakeword listener if currently running so it picks up the new language model
+        if st.wakeword.status.read().await.running {
+            st.wakeword.stop_listener().await;
+            st.wakeword
+                .start_listener(st.wakeword_cmd_tx.clone(), st.wakeword_state_tx.clone())
+                .await;
+        }
+    }
+    if let Some(ref phrase) = body.phrase {
+        let clean = phrase.trim();
+        if !clean.is_empty() {
+            if let Err(err) = st.wakeword.set_phrase(clean).await {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": err })),
+                );
+            }
+        }
+    }
+    if let Some(en) = body.enabled {
+        if en {
+            st.wakeword
+                .start_listener(st.wakeword_cmd_tx.clone(), st.wakeword_state_tx.clone())
+                .await;
+        } else {
+            st.wakeword.stop_listener().await;
+        }
+    }
+    let ww = st.wakeword.status.read().await.clone();
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "wakeword": ww })))
+}
+
+#[derive(Deserialize)]
+struct VoiceStreamQuery {
+    #[serde(default)]
+    lang: Option<String>,
+}
+
+async fn api_voice_stream(
+    ws: axum::extract::ws::WebSocketUpgrade,
+    axum::extract::Query(q): axum::extract::Query<VoiceStreamQuery>,
+    State(st): State<AppState>,
+) -> axum::response::Response {
+    let lang = q.lang.unwrap_or_else(|| resolve_voice_config_string("mm_voice_language", "en"));
+    ws.on_upgrade(move |socket| handle_voice_ws(socket, st, lang))
+}
+
+async fn handle_voice_ws(mut socket: axum::extract::ws::WebSocket, st: AppState, lang: String) {
+    use axum::extract::ws::Message;
+    use vosk::{DecodingState, Recognizer};
+
+    let model = match tokio::task::spawn_blocking({
+        let ww = st.wakeword.clone();
+        let lang_c = lang.clone();
+        move || ww.get_or_load_model(&lang_c)
+    })
+    .await
+    {
+        Ok(Ok(m)) => m,
+        Ok(Err(e)) => {
+            let _ = socket
+                .send(Message::Text(
+                    serde_json::json!({ "type": "error", "error": e }).to_string(),
+                ))
+                .await;
+            return;
+        }
+        Err(e) => {
+            let _ = socket
+                .send(Message::Text(
+                    serde_json::json!({ "type": "error", "error": e.to_string() }).to_string(),
+                ))
+                .await;
+            return;
+        }
+    };
+
+    let Some(mut rec) = Recognizer::new(&model, 16000.0) else {
+        let _ = socket
+            .send(Message::Text(
+                serde_json::json!({ "type": "error", "error": "Failed to create Vosk recognizer" })
+                    .to_string(),
+            ))
+            .await;
+        return;
+    };
+    println!("[voice] WS STT started (lang={})", lang);
+
+    let mut committed = String::new();
+    let mut last_sent = String::new();
+
+    while let Some(Ok(msg)) = socket.recv().await {
+        match msg {
+            Message::Binary(bytes) => {
+                let samples: Vec<i16> = bytes
+                    .chunks_exact(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                if samples.is_empty() {
+                    continue;
+                }
+                let partial = match rec.accept_waveform(&samples) {
+                    Ok(DecodingState::Finalized) => {
+                        if let Some(res) = rec.result().single() {
+                            let t = res.text.trim();
+                            if !t.is_empty() {
+                                if !committed.is_empty() {
+                                    committed.push(' ');
+                                }
+                                committed.push_str(t);
+                            }
+                        }
+                        String::new()
+                    }
+                    Ok(DecodingState::Running) => rec.partial_result().partial.trim().to_string(),
+                    _ => String::new(),
+                };
+                let combined = [committed.as_str(), partial.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if combined != last_sent && !combined.is_empty() {
+                    last_sent = combined.clone();
+                    let _ = socket
+                        .send(Message::Text(
+                            serde_json::json!({ "type": "partial", "text": combined }).to_string(),
+                        ))
+                        .await;
+                }
+            }
+            Message::Text(txt) if txt.contains("stop") => {
+                let tail = rec
+                    .final_result()
+                    .single()
+                    .map(|r| r.text.trim().to_string())
+                    .unwrap_or_default();
+                let final_text = [committed.as_str(), tail.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!("[voice] WS STT final ({}): {:?}", lang, final_text);
+                let _ = socket
+                    .send(Message::Text(
+                        serde_json::json!({ "type": "done", "text": final_text }).to_string(),
+                    ))
+                    .await;
+                break;
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct VoiceBusyBody {
+    busy: bool,
+}
+
+async fn api_voice_busy(
+    State(st): State<AppState>,
+    Json(body): Json<VoiceBusyBody>,
+) -> Json<serde_json::Value> {
+    st.wakeword
+        .busy
+        .store(body.busy, std::sync::atomic::Ordering::Relaxed);
+    Json(serde_json::json!({ "ok": true, "busy": body.busy }))
+}
+
+async fn api_voice_status(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let has_key = resolve_gemini_api_key().is_some();
+    let last_ms = st.wakeword_last_seen_ms.load(std::sync::atomic::Ordering::Relaxed);
+    let now_ms = services::timer::now_ms();
+    let ww = st.wakeword.status.read().await.clone();
+    let wakeword_connected = ww.running || (last_ms > 0 && (now_ms - last_ms) < 30_000);
+    Json(serde_json::json!({
+        "ok": true,
+        "configured": has_key,
+        "wakeword_connected": wakeword_connected,
+        "wakeword": ww,
+    }))
+}
+
+async fn api_voice_heartbeat(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let now_ms = services::timer::now_ms();
+    st.wakeword_last_seen_ms.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+    Json(serde_json::json!({ "ok": true, "ts": now_ms }))
+}
+
+#[derive(Deserialize)]
+struct VoiceTtsTestBody {
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+async fn api_voice_tts_test(
+    Json(body): Json<VoiceTtsTestBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let key = body
+        .api_key
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(resolve_gemini_api_key);
+    let Some(api_key) = key else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Gemini API key not configured" })),
+        );
+    };
+    let voice_name = body
+        .voice
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| resolve_voice_config_string("mm_voice_tts_voice", "Kore"));
+    let res = tokio::task::spawn_blocking(move || {
+        services::voice::synthesize_tts_wav_base64(&api_key, "Voice assistant is ready.", &voice_name)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("Task error: {}", e)));
+    match res {
+        Ok(b64) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "reply": "Voice assistant is ready.", "audio_wav_base64": b64 })),
+        ),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+async fn api_voice_test(Json(body): Json<VoiceTestBody>) -> (StatusCode, Json<serde_json::Value>) {
+    let key = body
+        .api_key
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(resolve_gemini_api_key);
+    let Some(api_key) = key else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Gemini API key not configured" })),
+        );
+    };
+    let res = tokio::task::spawn_blocking(move || services::voice::test_api_key(&api_key))
+        .await
+        .unwrap_or_else(|e| Err(format!("Task error: {}", e)));
+    match res {
+        Ok(msg) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "message": msg }))),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": err }))),
+    }
+}
+
+async fn api_voice_ask(
+    State(st): State<AppState>,
+    Json(body): Json<VoiceAskBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    st.wakeword
+        .busy
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    if body.from_wakeword.unwrap_or(false) {
+        st.wakeword_last_seen_ms
+            .store(services::timer::now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    let Some(api_key) = resolve_gemini_api_key() else {
+        st.wakeword.busy.store(false, std::sync::atomic::Ordering::Relaxed);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Gemini API key not configured in Settings -> Voice & Assistant" })),
+        );
+    };
+
+    let mut user_parts: Vec<serde_json::Value> = Vec::new();
+    if let Some(audio_b64) = body.audio_base64.filter(|s| !s.trim().is_empty()) {
+        let mime = body.mime_type.unwrap_or_else(|| "audio/webm".to_string());
+        println!("[voice] ask received audio ({} bytes b64, mime={})", audio_b64.len(), mime);
+        user_parts.push(serde_json::json!({
+            "inlineData": {
+                "mimeType": mime,
+                "data": audio_b64
+            }
+        }));
+    }
+    if let Some(txt) = body.text.filter(|s| !s.trim().is_empty()) {
+        println!("[voice] ask question: {:?}", txt);
+        user_parts.push(serde_json::json!({ "text": txt }));
+    }
+    if user_parts.is_empty() {
+        st.wakeword.busy.store(false, std::sync::atomic::Ordering::Relaxed);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "No audio or text provided" })),
+        );
+    }
+
+    let enabled_tools = body.enabled_tools.or_else(resolve_enabled_tools_from_config);
+    let tools = services::voice::build_tool_declarations(enabled_tools.as_deref());
+    let mut contents = vec![serde_json::json!({
+        "role": "user",
+        "parts": user_parts
+    })];
+
+    let mut reply_text = String::new();
+    let mut called_tools: Vec<String> = Vec::new();
+
+    for _ in 0..4 {
+        let key_c = api_key.clone();
+        let contents_c = contents.clone();
+        let tools_c = tools.clone();
+        let turn = tokio::task::spawn_blocking(move || {
+            services::voice::call_gemini_chat(&key_c, &contents_c, &tools_c)
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("Task join error: {}", e)));
+
+        let turn = match turn {
+            Ok(t) => t,
+            Err(err) => {
+                eprintln!("[voice] ask failed: {}", err);
+                st.wakeword.busy.store(false, std::sync::atomic::Ordering::Relaxed);
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "ok": false, "error": err })),
+                );
+            }
+        };
+
+        contents.push(turn.raw_model_content);
+
+        if turn.function_calls.is_empty() {
+            reply_text = turn.text.unwrap_or_else(|| "Done.".to_string());
+            break;
+        }
+
+        let mut fn_resp_parts: Vec<serde_json::Value> = Vec::new();
+        for fc in &turn.function_calls {
+            called_tools.push(fc.name.clone());
+            let result = execute_voice_tool(&st, &fc.name, &fc.args).await;
+            fn_resp_parts.push(serde_json::json!({
+                "functionResponse": {
+                    "name": fc.name,
+                    "response": { "result": result }
+                }
+            }));
+        }
+        contents.push(serde_json::json!({
+            "role": "user",
+            "parts": fn_resp_parts
+        }));
+    }
+
+    if reply_text.is_empty() {
+        reply_text = "Done.".to_string();
+    }
+    println!("[voice] reply={:?} tools={:?}", reply_text, called_tools);
+
+    let want_tts = body.tts.unwrap_or(true);
+    let voice_name = body
+        .voice
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| resolve_voice_config_string("mm_voice_tts_voice", "Kore"));
+
+    let (audio_wav_b64, tts_error) = if want_tts {
+        let key_c = api_key.clone();
+        let text_c = reply_text.clone();
+        let voice_c = voice_name.clone();
+        match tokio::task::spawn_blocking(move || {
+            services::voice::synthesize_tts_wav_base64(&key_c, &text_c, &voice_c)
+        })
+        .await
+        {
+            Ok(Ok(b64)) => (Some(b64), None),
+            Ok(Err(e)) => (None, Some(e)),
+            Err(e) => (None, Some(format!("TTS task error: {}", e))),
+        }
+    } else {
+        (None, None)
+    };
+
+    let payload = serde_json::json!({
+        "ok": true,
+        "reply": reply_text,
+        "tools": called_tools,
+        "audio_wav_base64": audio_wav_b64,
+        "tts_error": tts_error,
+    });
+
+    if body.from_wakeword.unwrap_or(false) {
+        if let Ok(sse_str) = serde_json::to_string(&payload) {
+            let _ = st.events_tx.send(SseMessage {
+                event: "voice",
+                data: sse_str,
+            });
+        }
+    }
+
+    st.wakeword.busy.store(false, std::sync::atomic::Ordering::Relaxed);
+    (StatusCode::OK, Json(payload))
+}
+
 async fn api_events(
     State(st): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -1426,6 +2123,12 @@ async fn main() {
     }
 
     let network_state = Arc::new(RwLock::new(services::network::NetworkState::default()));
+    let timer_state = Arc::new(RwLock::new(services::timer::TimerManager::default()));
+    let wakeword_svc = services::wakeword::WakewordService::new();
+    let (wakeword_cmd_tx, mut wakeword_cmd_rx) = tokio::sync::mpsc::channel::<String>(8);
+    let (wakeword_state_tx, mut wakeword_state_rx) =
+        tokio::sync::mpsc::channel::<services::wakeword::VoiceStateUpdate>(32);
+    let wakeword_last_seen_ms = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let (events_tx, _) = broadcast::channel(64);
     #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
     let events_tx_kiosk = events_tx.clone();
@@ -1434,8 +2137,104 @@ async fn main() {
         bambu_mqtt,
         mqtt_task,
         network: network_state,
+        timers: timer_state,
+        wakeword: wakeword_svc.clone(),
+        wakeword_cmd_tx: wakeword_cmd_tx.clone(),
+        wakeword_state_tx: wakeword_state_tx.clone(),
+        wakeword_last_seen_ms,
         events_tx,
     };
+
+    // Hydrate native wakeword service from saved config
+    {
+        let cfg = read_dashboard_config();
+        let saved_phrase = cfg
+            .get("mm_voice_wakeword_phrase")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let saved_lang = cfg
+            .get("mm_voice_language")
+            .and_then(|v| v.as_str())
+            .unwrap_or("en")
+            .trim()
+            .to_string();
+        let saved_enabled = cfg
+            .get("mm_voice_wakeword_enabled")
+            .and_then(|v| v.as_str())
+            .map(|s| s == "on")
+            .unwrap_or(false);
+        let model_ready = services::wakeword::WakewordService::model_dir_for(&saved_lang)
+            .join("conf")
+            .exists();
+        {
+            let mut st = wakeword_svc.status.write().await;
+            st.phrase = saved_phrase.clone();
+            st.language = if saved_lang.eq_ignore_ascii_case("nl") { "nl".into() } else { "en".into() };
+            st.model_ready = model_ready;
+        }
+        if !model_ready {
+            let ww_svc = wakeword_svc.clone();
+            let cmd_tx = wakeword_cmd_tx.clone();
+            let state_tx = wakeword_state_tx.clone();
+            let lang_c = if saved_lang.eq_ignore_ascii_case("nl") { "nl".to_string() } else { "en".to_string() };
+            let phrase_c = saved_phrase.clone();
+            tokio::spawn(async move {
+                if ww_svc.ensure_model_downloaded(&lang_c).await.is_ok() && saved_enabled && !phrase_c.is_empty() {
+                    ww_svc.start_listener(cmd_tx, state_tx).await;
+                }
+            });
+        } else if saved_enabled && !saved_phrase.is_empty() {
+            wakeword_svc
+                .start_listener(wakeword_cmd_tx.clone(), wakeword_state_tx.clone())
+                .await;
+        }
+    }
+
+    // Forward native wakeword state ("listening", "thinking", live transcript) to SSE
+    {
+        let tx = state.events_tx.clone();
+        tokio::spawn(async move {
+            while let Some(upd) = wakeword_state_rx.recv().await {
+                if let Ok(data) = serde_json::to_string(&upd) {
+                    let _ = tx.send(SseMessage {
+                        event: "voice_state",
+                        data,
+                    });
+                }
+            }
+        });
+    }
+
+    // Background worker for native wakeword-triggered commands
+    {
+        let st_ww = state.clone();
+        tokio::spawn(async move {
+            while let Some(transcript) = wakeword_cmd_rx.recv().await {
+                let body = VoiceAskBody {
+                    audio_base64: None,
+                    mime_type: None,
+                    text: Some(transcript.clone()),
+                    tts: None,
+                    voice: None,
+                    enabled_tools: None,
+                    from_wakeword: Some(true),
+                };
+                let (code, Json(val)) = api_voice_ask(State(st_ww.clone()), Json(body)).await;
+                st_ww.wakeword.busy.store(false, std::sync::atomic::Ordering::Relaxed);
+                let err = if !code.is_success() {
+                    val.get("error").and_then(|v| v.as_str()).map(|s| s.to_string())
+                } else {
+                    None
+                };
+                let _ = st_ww.events_tx.send(SseMessage {
+                    event: "voice_state",
+                    data: serde_json::json!({ "state": "idle", "text": transcript, "error": err }).to_string(),
+                });
+            }
+        });
+    }
     spawn_sse_broadcaster(state.clone());
 
     let app = Router::new()
@@ -1452,6 +2251,16 @@ async fn main() {
         .route("/api/flights/status", get(api_flight_status))
         .route("/api/network", get(api_network_status))
         .route("/api/network/test", post(api_network_test))
+        .route("/api/timers", get(api_timers_get).post(api_timers_create))
+        .route("/api/timers/action", post(api_timers_action))
+        .route("/api/voice/ask", post(api_voice_ask))
+        .route("/api/voice/stream", get(api_voice_stream))
+        .route("/api/voice/test", post(api_voice_test))
+        .route("/api/voice/tts_test", post(api_voice_tts_test))
+        .route("/api/voice/status", get(api_voice_status))
+        .route("/api/voice/busy", post(api_voice_busy))
+        .route("/api/voice/wakeword", post(api_voice_wakeword))
+        .route("/api/voice/heartbeat", post(api_voice_heartbeat))
         .route("/api/pihole", get(api_pihole))
         .route("/api/wifi-qr", get(api_wifi_qr))
         .route("/api/polestar/image", get(api_polestar_image))
