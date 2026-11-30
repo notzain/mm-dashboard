@@ -154,11 +154,33 @@ fn check_and_apply(cfg: &UpdateConfig) -> Result<(), String> {
         return Err("extracted binary is empty".into());
     }
 
+    // Verify all shared libraries resolve inside the staged release before swapping
+    if let Ok(out) = Command::new("ldd").arg(&new_bin).output() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.contains("not found") {
+            return Err(format!("missing shared library in release:\n{stdout}"));
+        }
+    }
+
     swap_dir_if_present(&staging.join("frontend"), Path::new("frontend"))?;
     swap_dir_if_present(&staging.join("assets"), Path::new("assets"))?;
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("current_exe failed: {e}"))?;
+    if let Some(exe_dir) = current_exe.parent() {
+        if let Ok(entries) = fs::read_dir(staging) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.contains(".so") {
+                            replace_executable(&path, &exe_dir.join(name))?;
+                        }
+                    }
+                }
+            }
+        }
+    }
     replace_executable(&new_bin, &current_exe)?;
 
     fs::write(VERSION_FILE, format!("{version_key}\n"))

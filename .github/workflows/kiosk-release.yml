@@ -44,6 +44,17 @@ jobs:
           cp -r assets dist/assets
           tar -czf mm-dashboard-linux-x86_64.tar.gz -C dist mm-dashboard libvosk.so frontend assets
 
+      - name: Verify release tarball shared libraries
+        run: |
+          rm -rf /tmp/verify-dist && mkdir -p /tmp/verify-dist
+          tar -xzf mm-dashboard-linux-x86_64.tar.gz -C /tmp/verify-dist
+          ldd /tmp/verify-dist/mm-dashboard
+          if ldd /tmp/verify-dist/mm-dashboard | grep -q "not found"; then
+            echo "ERROR: Missing shared library in release tarball!"
+            exit 1
+          fi
+          rm -rf /tmp/verify-dist
+
       - name: Publish kiosk-latest release
         uses: softprops/action-gh-release@v2
         with:
