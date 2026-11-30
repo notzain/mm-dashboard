@@ -93,6 +93,38 @@ struct StoredPolestarCredentials {
     vin: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct PolestarExteriorStatus {
+    pub central_lock: String,
+    pub front_left_door: String,
+    pub front_right_door: String,
+    pub rear_left_door: String,
+    pub rear_right_door: String,
+    pub front_left_window: String,
+    pub front_right_window: String,
+    pub rear_left_window: String,
+    pub rear_right_window: String,
+    pub hood: String,
+    pub tailgate: String,
+    pub sunroof: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct PolestarClimateStatus {
+    pub running_status: String,
+    pub runtime_left_min: Option<i32>,
+    pub current_temp_c: Option<f32>,
+    pub target_temp_c: Option<f32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InvocationResult {
+    pub ok: bool,
+    pub status: String,
+    pub message: Option<String>,
+    pub id: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PolestarStatus {
     pub configured: bool,
@@ -115,6 +147,9 @@ pub struct PolestarStatus {
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub location_address: Option<String>,
+    pub exterior: Option<PolestarExteriorStatus>,
+    pub climate: Option<PolestarClimateStatus>,
+    pub battery_preconditioning: bool,
     pub error: Option<String>,
     pub updated_at: u64,
 }
@@ -142,6 +177,9 @@ impl Default for PolestarStatus {
             latitude: None,
             longitude: None,
             location_address: None,
+            exterior: None,
+            climate: None,
+            battery_preconditioning: false,
             error: None,
             updated_at: 0,
         }
@@ -855,6 +893,9 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
         latitude: None,
         longitude: None,
         location_address: None,
+        exterior: None,
+        climate: None,
+        battery_preconditioning: battery_precond_state().lock().map(|g| *g).unwrap_or(false),
         error: None,
         updated_at: now_secs(),
     })
@@ -1167,19 +1208,192 @@ fn discover_c3_endpoint_sync(access_token: &str) -> Result<(String, u16), String
     Ok((host, port))
 }
 
-async fn grpc_location_call(
+fn battery_precond_state() -> &'static Mutex<bool> {
+    static STATE: OnceLock<Mutex<bool>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(false))
+}
+
+fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(((v & 0x7f) as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn push_len_field(out: &mut Vec<u8>, field: u32, bytes: &[u8]) {
+    push_varint(out, ((field as u64) << 3) | 2);
+    push_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+/// Encodes `GetExteriorRequest` / `GetParkingClimatizationRequest` (`1: id=""`, `2: vin=vin`).
+fn encode_get_state_proto(vin: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + vin.len());
+    push_len_field(&mut out, 2, vin.as_bytes());
+    out
+}
+
+/// Encodes `{ 1: InvocationRequest { 1: vin } }`.
+fn encode_invocation_wrapper(vin: &str) -> Vec<u8> {
+    let inner = encode_vin_proto(vin);
+    let mut out = Vec::with_capacity(2 + inner.len());
+    push_len_field(&mut out, 1, &inner);
+    out
+}
+
+/// Encodes `ClimatizationStartRequest` (`1: request`, `2: start`, `3: compartment_temperature_celsius`).
+fn encode_climatization_start(vin: &str, start: bool, temp_c: f32) -> Vec<u8> {
+    let mut out = encode_invocation_wrapper(vin);
+    push_varint(&mut out, (2 << 3) | 0);
+    push_varint(&mut out, if start { 1 } else { 0 });
+    push_varint(&mut out, (3 << 3) | 5);
+    out.extend_from_slice(&temp_c.to_le_bytes());
+    out
+}
+
+fn map_open_status(val: Option<&ProtoVal<'_>>) -> String {
+    match val {
+        Some(ProtoVal::Varint(1)) => "open".into(),
+        Some(ProtoVal::Varint(2)) => "closed".into(),
+        Some(ProtoVal::Varint(3)) => "ajar".into(),
+        _ => "unknown".into(),
+    }
+}
+
+fn map_lock_status(val: Option<&ProtoVal<'_>>) -> String {
+    match val {
+        Some(ProtoVal::Varint(1)) => "unlocked".into(),
+        Some(ProtoVal::Varint(2)) => "locked".into(),
+        _ => "unknown".into(),
+    }
+}
+
+fn parse_exterior_response(buf: &[u8]) -> Option<PolestarExteriorStatus> {
+    let outer = decode_proto_fields(buf);
+    let inner_bytes = match outer.get(&3) {
+        Some(ProtoVal::Bytes(b)) => *b,
+        _ => return None,
+    };
+    let f = decode_proto_fields(inner_bytes);
+    Some(PolestarExteriorStatus {
+        central_lock: map_lock_status(f.get(&2)),
+        front_left_door: map_open_status(f.get(&3)),
+        front_right_door: map_open_status(f.get(&4)),
+        rear_left_door: map_open_status(f.get(&5)),
+        rear_right_door: map_open_status(f.get(&6)),
+        front_left_window: map_open_status(f.get(&7)),
+        front_right_window: map_open_status(f.get(&8)),
+        rear_left_window: map_open_status(f.get(&9)),
+        rear_right_window: map_open_status(f.get(&10)),
+        hood: map_open_status(f.get(&11)),
+        tailgate: map_open_status(f.get(&12)),
+        sunroof: map_open_status(f.get(&14)),
+    })
+}
+
+fn parse_climate_response(buf: &[u8]) -> Option<PolestarClimateStatus> {
+    let outer = decode_proto_fields(buf);
+    let inner_bytes = match outer.get(&3) {
+        Some(ProtoVal::Bytes(b)) => *b,
+        _ => return None,
+    };
+    let f = decode_proto_fields(inner_bytes);
+    let running_status = match f.get(&2) {
+        Some(ProtoVal::Varint(1)) => "on",
+        Some(ProtoVal::Varint(2)) => "off",
+        Some(ProtoVal::Varint(3)) => "pending",
+        _ => "unknown",
+    }
+    .to_string();
+    let runtime_left_min = match f.get(&3) {
+        Some(ProtoVal::Varint(v)) if *v > 0 => Some(*v as i32),
+        _ => None,
+    };
+    let current_temp_c = as_f64(f.get(&7)).map(|v| v as f32).filter(|v| *v > -60.0 && *v < 90.0);
+    let target_temp_c = as_f64(f.get(&8)).map(|v| v as f32).filter(|v| *v > 0.0 && *v < 40.0);
+    Some(PolestarClimateStatus {
+        running_status,
+        runtime_left_min,
+        current_temp_c,
+        target_temp_c,
+    })
+}
+
+fn parse_invocation_response(buf: &[u8]) -> InvocationResult {
+    let outer = decode_proto_fields(buf);
+    let inner_bytes = match outer.get(&1) {
+        Some(ProtoVal::Bytes(b)) => *b,
+        _ => {
+            return InvocationResult {
+                ok: true,
+                status: "SENT".into(),
+                message: None,
+                id: None,
+            }
+        }
+    };
+    let f = decode_proto_fields(inner_bytes);
+    let id = match f.get(&1) {
+        Some(ProtoVal::Bytes(b)) => Some(String::from_utf8_lossy(b).to_string()),
+        _ => None,
+    };
+    let status_code = match f.get(&3) {
+        Some(ProtoVal::Varint(v)) => *v,
+        _ => 0,
+    };
+    let status = match status_code {
+        1 => "SENT",
+        2 => "CAR_OFFLINE",
+        3 => "DELIVERED",
+        4 => "DELIVERY_TIMEOUT",
+        5 => "SUCCESS",
+        6 => "RESPONSE_TIMEOUT",
+        7 => "UNKNOWN_CAR_ERROR",
+        8 => "NOT_ALLOWED_PRIVACY_ENABLED",
+        9 => "NOT_ALLOWED_WRONG_USAGE_MODE",
+        10 => "INVOCATION_SPECIFIC_ERROR",
+        11 => "NOT_ALLOWED_CONFLICTING_INVOCATION",
+        _ => "UNKNOWN_ERROR",
+    }
+    .to_string();
+    let message = match f.get(&4) {
+        Some(ProtoVal::Bytes(b)) if !b.is_empty() => Some(String::from_utf8_lossy(b).to_string()),
+        _ => None,
+    };
+    let ok = matches!(status_code, 1 | 3 | 5);
+    InvocationResult { ok, status, message, id }
+}
+
+async fn connect_c3_channel(access_token: &str) -> Result<tonic::transport::Channel, String> {
+    let tok_owned = access_token.to_string();
+    let (host, port) = tokio::task::spawn_blocking(move || discover_c3_endpoint_sync(&tok_owned))
+        .await
+        .map_err(|e| format!("C3 discovery join error: {e}"))??;
+    let uri = format!("https://{host}:{port}");
+    let tls = tonic::transport::ClientTlsConfig::new().with_native_roots();
+    let endpoint = tonic::transport::Endpoint::from_shared(uri)
+        .and_then(|ep| ep.user_agent(GRPC_USER_AGENT))
+        .and_then(|ep| ep.tls_config(tls))
+        .map_err(|e| format!("C3 endpoint error: {e}"))?
+        .connect_timeout(Duration::from_secs(10));
+    endpoint.connect().await.map_err(|e| format!("C3 connect failed: {e}"))
+}
+
+async fn c3_unary_call(
     channel: tonic::transport::Channel,
     access_token: &str,
     vin: &str,
     path: &'static str,
-) -> Result<Option<(f64, f64)>, String> {
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
     let mut client = tonic::client::Grpc::new(channel);
     client
         .ready()
         .await
         .map_err(|e| format!("gRPC channel not ready: {e}"))?;
 
-    let mut req = tonic::Request::new(encode_vin_proto(vin));
+    let mut req = tonic::Request::new(payload);
     let auth_val: tonic::metadata::MetadataValue<_> = format!("Bearer {access_token}")
         .parse()
         .map_err(|e| format!("Invalid auth metadata: {e}"))?;
@@ -1198,7 +1412,17 @@ async fn grpc_location_call(
         .await
         .map_err(|e| format!("gRPC {path} failed: {e}"))?;
 
-    Ok(parse_location_proto(resp.get_ref()))
+    Ok(resp.into_inner())
+}
+
+async fn grpc_location_call(
+    channel: tonic::transport::Channel,
+    access_token: &str,
+    vin: &str,
+    path: &'static str,
+) -> Result<Option<(f64, f64)>, String> {
+    let bytes = c3_unary_call(channel, access_token, vin, path, encode_vin_proto(vin)).await?;
+    Ok(parse_location_proto(&bytes))
 }
 
 fn geocode_cache() -> &'static Mutex<HashMap<String, String>> {
@@ -1258,7 +1482,13 @@ pub async fn enrich_with_location(status: &mut PolestarStatus) {
     if !status.connected || status.vin.is_empty() {
         return;
     }
-    if status.latitude.is_some() && status.longitude.is_some() && status.location_address.is_some() {
+    if let Ok(guard) = battery_precond_state().lock() {
+        status.battery_preconditioning = *guard;
+    }
+    let need_location = status.latitude.is_none() || status.longitude.is_none() || status.location_address.is_none();
+    let need_exterior = status.exterior.is_none();
+    let need_climate = status.climate.is_none();
+    if !need_location && !need_exterior && !need_climate {
         return;
     }
 
@@ -1267,66 +1497,155 @@ pub async fn enrich_with_location(status: &mut PolestarStatus) {
         _ => return,
     };
 
-    let access_token = tok.access_token.clone();
-    let ep = tokio::task::spawn_blocking(move || discover_c3_endpoint_sync(&access_token))
+    let Ok(channel) = connect_c3_channel(&tok.access_token).await else {
+        return;
+    };
+
+    if need_location {
+        let coords = match grpc_location_call(
+            channel.clone(),
+            &tok.access_token,
+            &status.vin,
+            "/dtlinternet.DtlInternetService/GetLastKnownLocation",
+        )
         .await
-        .ok()
-        .and_then(|r| r.ok());
-    let Some((host, port)) = ep else {
-        return;
-    };
+        {
+            Ok(Some(c)) => Some(c),
+            _ => grpc_location_call(
+                channel.clone(),
+                &tok.access_token,
+                &status.vin,
+                "/dtlinternet.DtlInternetService/GetLastParkedLocation",
+            )
+            .await
+            .ok()
+            .flatten(),
+        };
 
-    let uri = format!("https://{host}:{port}");
-    let tls = tonic::transport::ClientTlsConfig::new().with_native_roots();
-    let endpoint = match tonic::transport::Endpoint::from_shared(uri)
-        .and_then(|ep| ep.user_agent(GRPC_USER_AGENT))
-        .and_then(|ep| ep.tls_config(tls))
-    {
-        Ok(ep) => ep.connect_timeout(Duration::from_secs(10)),
-        Err(_) => return,
-    };
+        if let Some((lat, lon)) = coords {
+            status.latitude = Some(lat);
+            status.longitude = Some(lon);
+            let address = tokio::task::spawn_blocking(move || reverse_geocode_sync(lat, lon))
+                .await
+                .ok()
+                .flatten();
+            status.location_address = address;
+        }
+    }
 
-    let Ok(channel) = endpoint.connect().await else {
-        return;
-    };
+    if need_exterior {
+        if let Ok(bytes) = c3_unary_call(
+            channel.clone(),
+            &tok.access_token,
+            &status.vin,
+            "/services.vehiclestates.exterior.ExteriorService/GetLatestExterior",
+            encode_get_state_proto(&status.vin),
+        )
+        .await
+        {
+            status.exterior = parse_exterior_response(&bytes);
+        }
+    }
 
-    let coords = match grpc_location_call(
-        channel.clone(),
-        &tok.access_token,
-        &status.vin,
-        "/dtlinternet.DtlInternetService/GetLastKnownLocation",
-    )
-    .await
-    {
-        Ok(Some(c)) => Some(c),
-        _ => grpc_location_call(
+    if need_climate {
+        if let Ok(bytes) = c3_unary_call(
             channel,
             &tok.access_token,
             &status.vin,
-            "/dtlinternet.DtlInternetService/GetLastParkedLocation",
+            "/services.vehiclestates.parkingclimatization.ParkingClimatizationService/GetLatestParkingClimatization",
+            encode_get_state_proto(&status.vin),
         )
         .await
-        .ok()
-        .flatten(),
+        {
+            status.climate = parse_climate_response(&bytes);
+        }
+    }
+
+    if let Ok(mut guard) = status_cache().lock() {
+        if let Some(cached) = guard.as_mut() {
+            cached.status.latitude = status.latitude;
+            cached.status.longitude = status.longitude;
+            cached.status.location_address = status.location_address.clone();
+            cached.status.exterior = status.exterior.clone();
+            cached.status.climate = status.climate.clone();
+            cached.status.battery_preconditioning = status.battery_preconditioning;
+        }
+    }
+}
+
+async fn resolve_token_and_vin() -> Result<(String, String), String> {
+    let tok = tokio::task::spawn_blocking(ensure_valid_token)
+        .await
+        .map_err(|e| format!("Token join error: {e}"))??
+        .ok_or_else(|| "Polestar not connected".to_string())?;
+    let vin = match tok.vin.filter(|v| !v.is_empty()) {
+        Some(v) => v,
+        None => {
+            let st = tokio::task::spawn_blocking(|| get_status(false))
+                .await
+                .map_err(|e| format!("Status join error: {e}"))?;
+            if st.vin.is_empty() {
+                return Err("No Polestar VIN found".into());
+            }
+            st.vin
+        }
     };
+    Ok((tok.access_token, vin))
+}
 
-    if let Some((lat, lon)) = coords {
-        status.latitude = Some(lat);
-        status.longitude = Some(lon);
-        let address = tokio::task::spawn_blocking(move || reverse_geocode_sync(lat, lon))
-            .await
-            .ok()
-            .flatten();
-        status.location_address = address.clone();
-
+pub async fn set_climate(start: bool, target_temp_c: Option<f32>) -> Result<InvocationResult, String> {
+    let (token, vin) = resolve_token_and_vin().await?;
+    let channel = connect_c3_channel(&token).await?;
+    let (path, payload) = if start {
+        let temp = target_temp_c.unwrap_or(21.0).clamp(16.0, 28.0);
+        (
+            "/invocation.InvocationService/ClimatizationStart",
+            encode_climatization_start(&vin, true, temp),
+        )
+    } else {
+        (
+            "/invocation.InvocationService/ClimatizationStop",
+            encode_invocation_wrapper(&vin),
+        )
+    };
+    let resp_bytes = c3_unary_call(channel, &token, &vin, path, payload).await?;
+    let res = parse_invocation_response(&resp_bytes);
+    if res.ok {
         if let Ok(mut guard) = status_cache().lock() {
             if let Some(cached) = guard.as_mut() {
-                cached.status.latitude = Some(lat);
-                cached.status.longitude = Some(lon);
-                cached.status.location_address = address;
+                cached.status.climate = Some(PolestarClimateStatus {
+                    running_status: if start { "on".into() } else { "off".into() },
+                    runtime_left_min: if start { Some(15) } else { None },
+                    current_temp_c: cached.status.climate.as_ref().and_then(|c| c.current_temp_c),
+                    target_temp_c: if start { Some(target_temp_c.unwrap_or(21.0)) } else { None },
+                });
             }
         }
     }
+    Ok(res)
+}
+
+pub async fn set_battery_preconditioning(start: bool) -> Result<InvocationResult, String> {
+    let (token, vin) = resolve_token_and_vin().await?;
+    let channel = connect_c3_channel(&token).await?;
+    let path = if start {
+        "/invocation.InvocationService/ManualBatteryPreconditioningStart"
+    } else {
+        "/invocation.InvocationService/ManualBatteryPreconditioningStop"
+    };
+    let resp_bytes = c3_unary_call(channel, &token, &vin, path, encode_invocation_wrapper(&vin)).await?;
+    let res = parse_invocation_response(&resp_bytes);
+    if res.ok {
+        if let Ok(mut guard) = battery_precond_state().lock() {
+            *guard = start;
+        }
+        if let Ok(mut guard) = status_cache().lock() {
+            if let Some(cached) = guard.as_mut() {
+                cached.status.battery_preconditioning = start;
+            }
+        }
+    }
+    Ok(res)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

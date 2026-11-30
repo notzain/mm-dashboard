@@ -720,6 +720,42 @@
 
             <div id="ps-modal-status-strip" class="ps-status-strip" style="display:none"></div>
 
+            <div class="bambu-connect-box" style="padding:10px 12px">
+              <div class="modal-head" style="margin-bottom:8px">
+                <span class="label">CLIMATE &amp; BATTERY</span>
+                <button type="button" id="ps-modal-link-btn" class="ps-link-btn linked" onclick="togglePolestarBatteryLink()" title="Link battery preconditioning with Preheat" aria-label="Link battery preconditioning with Preheat">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                  <span>Linked</span>
+                </button>
+              </div>
+              <div class="ps-cb-grid">
+                <div class="ps-temp-stepper">
+                  <button type="button" onclick="adjustPolestarTemp(-0.5)" aria-label="Decrease temperature">−</button>
+                  <span id="ps-modal-temp-val">21.0°C</span>
+                  <button type="button" onclick="adjustPolestarTemp(0.5)" aria-label="Increase temperature">+</button>
+                </div>
+                <button type="button" id="ps-modal-climate-btn" class="ps-action-btn" onclick="togglePolestarClimateOnly()">
+                  <span>Cabin Preheat</span>
+                  <span id="ps-modal-climate-state" class="ps-action-state">Off</span>
+                </button>
+                <span class="muted" style="font-size:12px;padding-left:2px">HV Battery</span>
+                <button type="button" id="ps-modal-battery-btn" class="ps-action-btn" onclick="togglePolestarBatteryOnly()">
+                  <span>Battery Precond</span>
+                  <span id="ps-modal-battery-state" class="ps-action-state">Idle</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="ps-modal-ext-box" class="bambu-connect-box" style="padding:9px 12px;display:none">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <span id="ps-modal-lock-pill" class="ps-ext-pill ok">Locked</span>
+                  <span id="ps-modal-ext-summary" class="muted" style="font-size:12px">All doors, windows &amp; hatches closed</span>
+                </div>
+                <div id="ps-modal-ext-pills" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+              </div>
+            </div>
+
             <div id="ps-modal-map-card" class="ps-map-card" style="display:none">
               <div class="ps-map-head">
                 <div style="min-width:0">
@@ -806,6 +842,16 @@
                 <button type="button" class="ps-scene-chip" onclick="setPolestarSceneLights(this, 'off')">Off</button>
               </div>
               <button type="button" class="ps-scene-chip" onclick="resetPolestarScene()" title="Reset to live weather">↺ Live</button>
+            </div>
+            <div class="ps-scene-row">
+              <span class="ps-scene-label">Car</span>
+              <div class="ps-scene-chips" id="ps-scene-part-chips">
+                <button type="button" class="ps-scene-chip" onclick="togglePolestarScenePart(this, 'doorFL')">FL Door</button>
+                <button type="button" class="ps-scene-chip" onclick="togglePolestarScenePart(this, 'doorFR')">FR Door</button>
+                <button type="button" class="ps-scene-chip" onclick="togglePolestarScenePart(this, 'hoodOpen')">Hood</button>
+                <button type="button" class="ps-scene-chip" onclick="togglePolestarScenePart(this, 'preheating')">Preheat</button>
+                <button type="button" class="ps-scene-chip" onclick="togglePolestarScenePart(this, 'batteryPrecond')">Battery</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1362,7 +1408,7 @@
     </div>
   </div>
 
-  <script src="/polestar_3d.js?v=39"></script>
+  <script src="/polestar_3d.js?v=40"></script>
   <script src="/stl_viewer.js?v=27"></script>
   <script type="module" src="/app.js?v=64"></script>
 </body>

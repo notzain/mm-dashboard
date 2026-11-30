@@ -175,10 +175,28 @@ function isPolestarDriving() {
 function currentPolestarEnv() {
   const w = liveData.weather || {};
   const ps = liveData.polestar || {};
+  const ext = ps.exterior || {};
+  const cli = ps.climate || {};
+  const isOpen = (v) => v === "open" || v === "ajar";
   return {
     kind: polestarSceneOverride.kind || w.kind || "cloudy",
     isDay: w.is_day !== false,
     charging: Boolean(ps.connected && ps.charging_status === "Charging"),
+    preheating: polestarSceneOverride.preheating != null
+      ? polestarSceneOverride.preheating
+      : Boolean(ps.connected && (cli.running_status === "on" || cli.running_status === "pending")),
+    batteryPrecond: polestarSceneOverride.batteryPrecond != null
+      ? polestarSceneOverride.batteryPrecond
+      : Boolean(ps.connected && ps.battery_preconditioning),
+    doorFL: polestarSceneOverride.doorFL != null
+      ? polestarSceneOverride.doorFL
+      : Boolean(ps.connected && isOpen(ext.front_left_door)),
+    doorFR: polestarSceneOverride.doorFR != null
+      ? polestarSceneOverride.doorFR
+      : Boolean(ps.connected && isOpen(ext.front_right_door)),
+    hoodOpen: polestarSceneOverride.hoodOpen != null
+      ? polestarSceneOverride.hoodOpen
+      : Boolean(ps.connected && isOpen(ext.hood)),
     driving: isPolestarDriving(),
     minutes: polestarSceneOverride.minutes,
     lights: polestarSceneOverride.lights,
@@ -3890,11 +3908,47 @@ function populateWidgetContent(tile, w) {
       return;
     }
 
+    const ext = connected && ps.exterior ? ps.exterior : null;
+    const cli = connected && ps.climate ? ps.climate : null;
+    const isPreheating = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
+    const isBatPre = Boolean(connected && ps.battery_preconditioning);
+    const isOpenPart = (v) => v === "open" || v === "ajar";
+    const openLabels = [];
+    if (ext) {
+      if (isOpenPart(ext.front_left_door)) openLabels.push("FL Door");
+      if (isOpenPart(ext.front_right_door)) openLabels.push("FR Door");
+      if (isOpenPart(ext.rear_left_door)) openLabels.push("RL Door");
+      if (isOpenPart(ext.rear_right_door)) openLabels.push("RR Door");
+      if (isOpenPart(ext.hood)) openLabels.push("Hood");
+      if (isOpenPart(ext.tailgate)) openLabels.push("Trunk");
+      if (isOpenPart(ext.sunroof)) openLabels.push("Sunroof");
+      if ([ext.front_left_window, ext.front_right_window, ext.rear_left_window, ext.rear_right_window].some(isOpenPart)) {
+        openLabels.push("Window");
+      }
+    }
+    const lockPillHtml = ext && ext.central_lock !== "unknown"
+      ? `<span class="ps-ext-pill ${ext.central_lock === "locked" ? "ok" : "open"}">${ext.central_lock === "locked" ? "Locked" : "Unlocked"}</span>`
+      : "";
+    const openAlertHtml = openLabels.length
+      ? `<span class="ps-ext-pill open" title="${escapeHtml(openLabels.join(", "))}">${openLabels.length} Open</span>`
+      : "";
+    const stageBadges = [];
+    if (isPreheating) stageBadges.push(`<span class="ps-ext-pill open">Heating${cli.target_temp_c ? ` ${Math.round(cli.target_temp_c)}°C` : ""}</span>`);
+    if (isBatPre) stageBadges.push(`<span class="ps-ext-pill precond">Battery Precond</span>`);
+    if (ext && isOpenPart(ext.rear_left_door)) stageBadges.push(`<span class="ps-ext-pill open">RL Open</span>`);
+    if (ext && isOpenPart(ext.rear_right_door)) stageBadges.push(`<span class="ps-ext-pill open">RR Open</span>`);
+    if (ext && isOpenPart(ext.tailgate)) stageBadges.push(`<span class="ps-ext-pill open">Trunk Open</span>`);
+
+    const preheatWaveSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14c-1.5-2 1.5-4 0-6"/><path d="M12 14c-1.5-2 1.5-4 0-6"/><path d="M16 14c-1.5-2 1.5-4 0-6"/><path d="M5 18h14"/></svg>`;
+    const preheatBtnHtml = connected
+      ? `<button type="button" class="ps-preheat-pill ${isPreheating ? "active" : ""}" ${polestarActionBusy ? "disabled" : ""} onclick="event.stopPropagation(); togglePolestarPreheat()" title="Preheat cabin${polestarLinkBattery ? " &amp; battery" : ""}">${preheatWaveSvg}<span>${isPreheating ? "Heating" : "Preheat"}</span></button>`
+      : "";
+
     tile.innerHTML = `
-      ${header(title, `<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button>${polestarNormalDock}`)}
+      ${header(title, `${lockPillHtml}${openAlertHtml}<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button>${polestarNormalDock}`)}
       <div class="polestar-body">
         <div class="polestar-visual">
-          <div class="w-polestar-img polestar-stage"><canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas><button type="button" class="polestar-3d-reset-btn" title="Reset 3D view" aria-label="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button></div>
+          <div class="w-polestar-img polestar-stage">${stageBadges.length ? `<div class="ps-stage-badges">${stageBadges.join("")}</div>` : ""}<canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas><button type="button" class="polestar-3d-reset-btn" title="Reset 3D view" aria-label="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button></div>
           <div class="polestar-colors">
             <span class="muted">${escapeHtml(liveData.polestarColor)}</span>
             <div class="swatches">${swatches}</div>
@@ -3909,7 +3963,10 @@ function populateWidgetContent(tile, w) {
             <div class="soc-bar-track"><div class="soc-bar-fill ${socFillClass}" style="width:${socPct}%"></div></div>
           </div>
           <div class="polestar-meta">
-            ${locHtml}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0">
+              <div style="min-width:0;overflow:hidden;text-overflow:ellipsis">${locHtml}</div>
+              ${preheatBtnHtml}
+            </div>
             ${odoHtml}
           </div>
         </div>
@@ -5423,6 +5480,91 @@ async function logoutBambuCloud() {
 
 // --- Polestar Helpers ---
 let lastPolestarEmbedCoords = "";
+let polestarClimateTemp = 21.0;
+let polestarLinkBattery = localStorage.getItem("mm_polestar_link_battery") !== "0";
+let polestarActionBusy = false;
+
+function adjustPolestarTemp(delta) {
+  polestarClimateTemp = Math.min(28, Math.max(16, Math.round((polestarClimateTemp + delta) * 2) / 2));
+  const el = document.getElementById("ps-modal-temp-val");
+  if (el) el.textContent = `${polestarClimateTemp.toFixed(1)}°C`;
+}
+
+function togglePolestarBatteryLink(checked) {
+  polestarLinkBattery = typeof checked === "boolean" ? checked : !polestarLinkBattery;
+  try { localStorage.setItem("mm_polestar_link_battery", polestarLinkBattery ? "1" : "0"); } catch {}
+  renderPolestarModal();
+}
+
+async function sendPolestarClimate(start, includeBattery) {
+  if (polestarActionBusy) return;
+  polestarActionBusy = true;
+  renderAllWidgets();
+  renderPolestarModal();
+  try {
+    const res = await fetch("/api/polestar/climate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: start ? "start" : "stop",
+        target_temp_c: polestarClimateTemp,
+        include_battery: Boolean(includeBattery),
+      }),
+    });
+    const data = await res.json();
+    if (data && data.status) liveData.polestar = data.status;
+    if (data && !data.ok) {
+      const msg = data.error || data.climate?.message || data.climate?.status || "Climate command failed";
+      showToast(msg, "error");
+    }
+  } catch (e) {
+    showToast("Failed to reach Polestar climate API", "error");
+  } finally {
+    polestarActionBusy = false;
+    syncPolestar3DEnvironment();
+    renderAllWidgets();
+    renderPolestarModal();
+  }
+}
+
+function togglePolestarPreheat() {
+  const cli = liveData.polestar?.climate;
+  const isOn = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
+  sendPolestarClimate(!isOn, polestarLinkBattery);
+}
+
+function togglePolestarClimateOnly() {
+  const cli = liveData.polestar?.climate;
+  const isOn = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
+  sendPolestarClimate(!isOn, false);
+}
+
+async function togglePolestarBatteryOnly() {
+  if (polestarActionBusy) return;
+  polestarActionBusy = true;
+  const next = !Boolean(liveData.polestar?.battery_preconditioning);
+  renderAllWidgets();
+  renderPolestarModal();
+  try {
+    const res = await fetch("/api/polestar/battery-preconditioning", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: next ? "start" : "stop" }),
+    });
+    const data = await res.json();
+    if (data && data.status) liveData.polestar = data.status;
+    if (data && !data.ok) {
+      showToast(data.error || data.result?.message || data.result?.status || "Battery preconditioning failed", "error");
+    }
+  } catch {
+    showToast("Failed to reach Polestar battery API", "error");
+  } finally {
+    polestarActionBusy = false;
+    syncPolestar3DEnvironment();
+    renderAllWidgets();
+    renderPolestarModal();
+  }
+}
 
 function renderPolestarModal() {
   const ps = liveData.polestar;
@@ -5501,6 +5643,75 @@ function renderPolestarModal() {
         `;
       } else {
         stripEl.style.display = "none";
+      }
+    }
+
+    // Climate, Battery Preconditioning & Exterior Status in modal
+    const cli = ps.climate || null;
+    const isCliOn = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
+    const cliBtn = document.getElementById("ps-modal-climate-btn");
+    const cliState = document.getElementById("ps-modal-climate-state");
+    const tempVal = document.getElementById("ps-modal-temp-val");
+    if (tempVal) tempVal.textContent = `${polestarClimateTemp.toFixed(1)}°C`;
+    if (cliBtn) {
+      cliBtn.disabled = polestarActionBusy;
+      cliBtn.className = `ps-action-btn${isCliOn ? " climate-on" : ""}`;
+    }
+    if (cliState) {
+      cliState.textContent = isCliOn ? (cli.running_status === "pending" ? "Pending" : "Heating") : "Off";
+    }
+
+    const isBatOn = Boolean(ps.battery_preconditioning);
+    const batBtn = document.getElementById("ps-modal-battery-btn");
+    const batState = document.getElementById("ps-modal-battery-state");
+    const linkBtn = document.getElementById("ps-modal-link-btn");
+    if (linkBtn) {
+      linkBtn.className = `ps-link-btn${polestarLinkBattery ? " linked" : ""}`;
+      const lbl = linkBtn.querySelector("span");
+      if (lbl) lbl.textContent = polestarLinkBattery ? "Linked" : "Unlinked";
+    }
+    if (batBtn) {
+      batBtn.disabled = polestarActionBusy;
+      batBtn.className = `ps-action-btn${isBatOn ? " battery-on" : ""}`;
+    }
+    if (batState) {
+      batState.textContent = isBatOn ? "Active" : "Idle";
+    }
+
+    const extBox = document.getElementById("ps-modal-ext-box");
+    const extSum = document.getElementById("ps-modal-ext-summary");
+    const extPills = document.getElementById("ps-modal-ext-pills");
+    const extLock = document.getElementById("ps-modal-lock-pill");
+    if (extBox && extSum && extPills) {
+      if (ps.exterior) {
+        const ext = ps.exterior;
+        extBox.style.display = "block";
+        if (extLock) {
+          const locked = ext.central_lock === "locked";
+          extLock.className = `ps-ext-pill ${ext.central_lock === "unknown" ? "" : (locked ? "ok" : "open")}`;
+          extLock.textContent = ext.central_lock === "unknown" ? "Lock: --" : (locked ? "Locked" : "Unlocked");
+        }
+        const isOpen = (v) => v === "open" || v === "ajar";
+        const winOpen = [ext.front_left_window, ext.front_right_window, ext.rear_left_window, ext.rear_right_window].some(isOpen);
+        const openItems = [];
+        if (isOpen(ext.front_left_door)) openItems.push("FL Door");
+        if (isOpen(ext.front_right_door)) openItems.push("FR Door");
+        if (isOpen(ext.rear_left_door)) openItems.push("RL Door");
+        if (isOpen(ext.rear_right_door)) openItems.push("RR Door");
+        if (isOpen(ext.hood)) openItems.push("Hood");
+        if (isOpen(ext.tailgate)) openItems.push("Tailgate");
+        if (winOpen) openItems.push("Windows");
+        if (isOpen(ext.sunroof)) openItems.push("Sunroof");
+
+        if (openItems.length) {
+          extSum.textContent = "";
+          extPills.innerHTML = openItems.map((lbl) => `<span class="ps-ext-pill open">${escapeHtml(lbl)} Open</span>`).join("");
+        } else {
+          extSum.textContent = "All doors, windows & hatches closed";
+          extPills.innerHTML = "";
+        }
+      } else {
+        extBox.style.display = "none";
       }
     }
 
@@ -5623,15 +5834,30 @@ function setPolestarSceneLights(btn, mode) {
   syncPolestar3DEnvironment();
 }
 
+function togglePolestarScenePart(btn, key) {
+  const cur = Boolean(polestarSceneOverride[key]);
+  const next = !cur;
+  polestarSceneOverride[key] = next ? true : null;
+  if (btn) btn.classList.toggle("active", next);
+  syncPolestar3DEnvironment();
+}
+
 function resetPolestarScene() {
   polestarSceneOverride.minutes = null;
   polestarSceneOverride.kind = null;
   polestarSceneOverride.lights = "auto";
+  polestarSceneOverride.doorFL = null;
+  polestarSceneOverride.doorFR = null;
+  polestarSceneOverride.hoodOpen = null;
+  polestarSceneOverride.preheating = null;
+  polestarSceneOverride.batteryPrecond = null;
   ["ps-scene-sky-chips", "ps-scene-weather-chips", "ps-scene-light-chips"].forEach((id) => {
     const row = document.getElementById(id);
     if (!row) return;
     row.querySelectorAll(".ps-scene-chip").forEach((b, idx) => b.classList.toggle("active", idx === 0));
   });
+  const partRow = document.getElementById("ps-scene-part-chips");
+  if (partRow) partRow.querySelectorAll(".ps-scene-chip").forEach((b) => b.classList.remove("active"));
   const valEl = document.getElementById("ps-scene-time-val");
   if (valEl) valEl.textContent = "Live";
   const slider = getInput("ps-scene-time-slider");
@@ -7245,7 +7471,9 @@ Object.assign(window, {
   openPolestarModal, refreshPolestar, connectPolestar, disconnectPolestar,
   setPolestarColor, resetPolestarView, setPolestarThreshold, openPolestarMapModal,
   togglePolestarScenePane, setPolestarSceneWeather, setPolestarSceneSky,
-  setPolestarSceneLights, setPolestarSceneSlider, resetPolestarScene,
+  setPolestarSceneLights, setPolestarSceneSlider, togglePolestarScenePart, resetPolestarScene,
+  togglePolestarPreheat, togglePolestarClimateOnly, togglePolestarBatteryOnly,
+  adjustPolestarTemp, togglePolestarBatteryLink,
   onPolestarMapWheel, startPolestarMapPan, polestarMapTileFallback,
   openDiscoMode, connectSpotify, reconnectSpotify, spotifyControl,
   onSpotifyScrubInput, onSpotifyScrubCommit, setDiscoView, showDiscoLibSub,

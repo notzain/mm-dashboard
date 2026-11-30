@@ -4624,6 +4624,180 @@ html[data-orientation="portrait"] .disco-lyric-line {
   border-color: rgba(16, 185, 129, 0.38);
   color: #10b981;
 }
+.ps-preheat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.ps-preheat-pill:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.ps-preheat-pill.active {
+  background: rgba(249, 115, 22, 0.18);
+  border-color: rgba(249, 115, 22, 0.6);
+  color: #fdba74;
+}
+.ps-preheat-pill:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.ps-ext-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ps-ext-pill.ok {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+.ps-ext-pill.open {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fcd34d;
+}
+.ps-ext-pill.precond {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+.ps-stage-badges {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  z-index: 2;
+  pointer-events: none;
+}
+.ps-cb-grid {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  gap: 8px 10px;
+  align-items: center;
+}
+.ps-temp-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.ps-temp-stepper button {
+  background: none;
+  border: none;
+  color: var(--text);
+  font-size: 14px;
+  padding: 0 5px;
+  cursor: pointer;
+  opacity: 0.8;
+}
+.ps-temp-stepper button:hover {
+  opacity: 1;
+}
+.ps-temp-stepper span {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ps-action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.ps-action-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.ps-action-btn.climate-on {
+  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(249, 115, 22, 0.55);
+  color: #fdba74;
+}
+.ps-action-btn.battery-on {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+.ps-action-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.ps-action-state {
+  font-size: 11px;
+  opacity: 0.75;
+}
+.ps-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.ps-link-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.ps-link-btn.linked {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+.ps-ext-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (max-width: 560px) {
+  .ps-ext-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ps-ext-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.ps-ext-item .open { color: #fcd34d; font-weight: 600; }
+.ps-ext-item .closed { color: #86efac; }
 .ps-scene-toggle {
   font-size: 11px;
   font-weight: 600;

@@ -556,6 +556,74 @@ async fn api_polestar_disconnect() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true }))
 }
 
+#[derive(Deserialize)]
+struct PolestarClimateBody {
+    action: String,
+    target_temp_c: Option<f32>,
+    include_battery: Option<bool>,
+}
+
+async fn api_polestar_climate(Json(body): Json<PolestarClimateBody>) -> Json<serde_json::Value> {
+    let start = body.action.eq_ignore_ascii_case("start") || body.action.eq_ignore_ascii_case("on");
+    let climate_res = services::polestar::set_climate(start, body.target_temp_c).await;
+    let battery_res = if body.include_battery.unwrap_or(false) {
+        Some(services::polestar::set_battery_preconditioning(start).await)
+    } else {
+        None
+    };
+
+    let mut status = tokio::task::spawn_blocking(|| services::polestar::get_status(false))
+        .await
+        .unwrap_or_else(|_| services::polestar::get_status(false));
+    services::polestar::enrich_with_location(&mut status).await;
+
+    match climate_res {
+        Ok(res) => Json(serde_json::json!({
+            "ok": res.ok,
+            "climate": res,
+            "battery_preconditioning": battery_res.map(|r| match r {
+                Ok(b) => serde_json::to_value(b).unwrap_or_default(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }),
+            "status": status,
+        })),
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "error": e,
+            "status": status,
+        })),
+    }
+}
+
+#[derive(Deserialize)]
+struct PolestarBatteryPrecondBody {
+    action: String,
+}
+
+async fn api_polestar_battery_preconditioning(
+    Json(body): Json<PolestarBatteryPrecondBody>,
+) -> Json<serde_json::Value> {
+    let start = body.action.eq_ignore_ascii_case("start") || body.action.eq_ignore_ascii_case("on");
+    let res = services::polestar::set_battery_preconditioning(start).await;
+    let mut status = tokio::task::spawn_blocking(|| services::polestar::get_status(false))
+        .await
+        .unwrap_or_else(|_| services::polestar::get_status(false));
+    services::polestar::enrich_with_location(&mut status).await;
+
+    match res {
+        Ok(r) => Json(serde_json::json!({
+            "ok": r.ok,
+            "result": r,
+            "status": status,
+        })),
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "error": e,
+            "status": status,
+        })),
+    }
+}
+
 async fn api_printables_search(Query(params): Query<SearchParams>) -> Json<SearchResponse> {
     let q = params.q;
     let offset = params.offset;
@@ -1229,6 +1297,38 @@ async fn execute_voice_tool(st: &AppState, name: &str, args: &serde_json::Value)
                 .unwrap_or_else(|_| services::polestar::get_status(false));
             services::polestar::enrich_with_location(&mut status).await;
             serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({ "error": "unavailable" }))
+        }
+        "polestar_preheat" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("start");
+            let start = !action.eq_ignore_ascii_case("stop") && !action.eq_ignore_ascii_case("off");
+            let target_temp = args.get("target_temp_c").and_then(|v| v.as_f64()).map(|v| v as f32);
+            let include_battery = args.get("include_battery").and_then(|v| v.as_bool()).unwrap_or(true);
+            let climate_res = services::polestar::set_climate(start, target_temp).await;
+            let battery_res = if include_battery {
+                Some(services::polestar::set_battery_preconditioning(start).await)
+            } else {
+                None
+            };
+            match climate_res {
+                Ok(c) => serde_json::json!({
+                    "ok": c.ok,
+                    "action": if start { "start" } else { "stop" },
+                    "climate": c,
+                    "battery_preconditioning": battery_res.map(|r| match r {
+                        Ok(b) => serde_json::to_value(b).unwrap_or_default(),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    }),
+                }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "polestar_battery_preconditioning" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("start");
+            let start = !action.eq_ignore_ascii_case("stop") && !action.eq_ignore_ascii_case("off");
+            match services::polestar::set_battery_preconditioning(start).await {
+                Ok(r) => serde_json::json!({ "ok": r.ok, "action": if start { "start" } else { "stop" }, "result": r }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
         }
         "get_weather" => {
             let (def_city, def_lat, def_lon) = services::weather::default_location();
@@ -2275,6 +2375,8 @@ async fn main() {
         .route("/api/polestar/refresh", post(api_polestar_refresh))
         .route("/api/polestar/connect", post(api_polestar_connect))
         .route("/api/polestar/disconnect", post(api_polestar_disconnect))
+        .route("/api/polestar/climate", post(api_polestar_climate))
+        .route("/api/polestar/battery-preconditioning", post(api_polestar_battery_preconditioning))
         .route("/api/polestar/chargers", get(api_polestar_chargers))
         .route("/api/printables/search", get(api_printables_search))
         .route("/api/printables/detail", get(api_printables_detail))

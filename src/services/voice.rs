@@ -69,8 +69,32 @@ pub fn build_tool_declarations(enabled: Option<&[String]>) -> Value {
     if allow("polestar") {
         decls.push(json!({
             "name": "get_polestar_status",
-            "description": "Get the Polestar 2 electric car battery percentage, range, charging status, and location.",
+            "description": "Get the Polestar 2 electric car battery percentage, range, charging status, location, climate preheating status, battery preconditioning state, and exterior lock/door/window/hood/tailgate status.",
             "parameters": { "type": "OBJECT", "properties": {} }
+        }));
+        decls.push(json!({
+            "name": "polestar_preheat",
+            "description": "Start or stop Polestar 2 cabin climate preheating (and by default also battery preconditioning).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": { "type": "STRING", "enum": ["start", "stop"], "description": "Whether to start or stop preheating." },
+                    "target_temp_c": { "type": "NUMBER", "description": "Optional target cabin temperature in Celsius (16 to 28, default 21)." },
+                    "include_battery": { "type": "BOOLEAN", "description": "Whether to also start/stop HV battery preconditioning (defaults to true)." }
+                },
+                "required": ["action"]
+            }
+        }));
+        decls.push(json!({
+            "name": "polestar_battery_preconditioning",
+            "description": "Start or stop Polestar 2 HV battery preconditioning independently.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": { "type": "STRING", "enum": ["start", "stop"], "description": "Whether to start or stop battery preconditioning." }
+                },
+                "required": ["action"]
+            }
         }));
     }
 

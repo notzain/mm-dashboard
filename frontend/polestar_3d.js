@@ -15,8 +15,16 @@ class Polestar3DViewer {
       kind: "cloudy",
       isDay: true,
       charging: false,
+      preheating: false,
+      batteryPrecond: false,
+      doorFL: false,
+      doorFR: false,
+      hoodOpen: false,
       ...env,
     };
+    this.doorLAnim = 0;
+    this.doorRAnim = 0;
+    this.hoodAnim = 0;
     this.gl = canvas.getContext("webgl", { antialias: true, alpha: true });
     this.yaw = 0.6;
     this.pitch = 0.26;
@@ -223,6 +231,7 @@ class Polestar3DViewer {
           gloss: m.kind === "head_glass" ? 0.98 : m.kind === "glass" ? 0.85 : 0.55,
           emissive: (m.kind === "head" || m.kind === "tail") ? 1.0 : 0.0,
           pivot: m.pivot || null,
+          articulation: m.articulation || null,
         });
       }
     } catch (e) {
@@ -587,7 +596,11 @@ class Polestar3DViewer {
       const hasPrecip = this.env.kind === "rain" || this.env.kind === "storm" || this.env.kind === "snow";
       const interacting = this.dragging || (now - this._lastInteractAt < 1000);
       const dimmed = Boolean(window.__mmScreenDimmed) && !interacting;
-      const active = interacting || isDriving || this.env.charging || hasPrecip;
+      const animBusy =
+        Math.abs((this.env.doorFL ? 1 : 0) - this.doorLAnim) > 0.005 ||
+        Math.abs((this.env.doorFR ? 1 : 0) - this.doorRAnim) > 0.005 ||
+        Math.abs((this.env.hoodOpen ? 1 : 0) - this.hoodAnim) > 0.005;
+      const active = interacting || isDriving || this.env.charging || this.env.preheating || this.env.batteryPrecond || animBusy || hasPrecip;
       const minInterval = dimmed ? 1000 : interacting ? 0 : active ? 33 : 200;
       if (now - this._lastRenderAt < minInterval) {
         this.rafId = requestAnimationFrame(tick);
@@ -669,6 +682,8 @@ class Polestar3DViewer {
     gl.uniform1f(this.uRoadOffset, atm.driving ? this.elapsed * 3.8 : 0.0);
     gl.uniform1f(this.uDriving, atm.driving ? 1.0 : 0.0);
 
+    const preheat = Boolean(this.env.preheating);
+    const batPre = Boolean(this.env.batteryPrecond);
     const pulse = atm.charging ? (0.55 + 0.45 * Math.sin(this.elapsed * 2.8)) : 1.0;
     const glowCol = atm.charging ? [0.10, 1.0, 0.62] : [0.85, 0.92, 1.0];
     const lightLevel = atm.lightsLevel != null ? atm.lightsLevel : (atm.lightsOn ? 1.0 : 0.0);
@@ -677,6 +692,8 @@ class Polestar3DViewer {
     gl.uniform1f(this.uGlowAmt, glowAmt);
     gl.uniform1f(this.uLightsAmt, lightLevel * 0.90);
     gl.uniform1f(this.uCharging, atm.charging ? 1.0 : 0.0);
+    const heatPulse = preheat ? (0.55 + 0.45 * Math.sin(this.elapsed * 2.2)) : 0.0;
+    const batPulse = batPre ? (0.50 + 0.50 * Math.sin(this.elapsed * 3.4)) : 0.0;
 
     const bodyRgb = POLESTAR_PALETTE[this.colorName] || POLESTAR_PALETTE.Thunder;
     const stride = 24;
@@ -711,14 +728,37 @@ class Polestar3DViewer {
 
     const wheelAngle = atm.driving ? this.elapsed * 11.0 : 0.0;
     const spinAxis = [this.frontDir[1], 0, -this.frontDir[0]];
+    const lerpRate = 0.16;
+    this.doorLAnim += ((this.env.doorFL ? 1 : 0) - this.doorLAnim) * lerpRate;
+    this.doorRAnim += ((this.env.doorFR ? 1 : 0) - this.doorRAnim) * lerpRate;
+    this.hoodAnim += ((this.env.hoodOpen ? 1 : 0) - this.hoodAnim) * lerpRate;
 
     for (const p of this.parts) {
-      if (atm.driving && p.pivot) {
+      let partModel = model;
+      if (atm.driving && p.pivot && !p.articulation) {
         const [px, py, pz] = p.pivot;
         const spinMat = p3dMul(p3dTranslate(px, py, pz), p3dMul(p3dAxisAngle(spinAxis, wheelAngle), p3dTranslate(-px, -py, -pz)));
-        const wheelModel = p3dMul(model, spinMat);
-        gl.uniformMatrix4fv(this.uModel, false, wheelModel);
-        gl.uniformMatrix4fv(this.uMVP, false, p3dMul(vp, wheelModel));
+        partModel = p3dMul(model, spinMat);
+      } else if (p.articulation && p.pivot) {
+        let ang = 0;
+        let axis = [0, 1, 0];
+        if (p.articulation === "door_l") {
+          ang = -0.82 * this.doorLAnim;
+        } else if (p.articulation === "door_r") {
+          ang = 0.82 * this.doorRAnim;
+        } else if (p.articulation === "hood") {
+          ang = -0.52 * this.hoodAnim;
+          axis = [1, 0, 0];
+        }
+        if (Math.abs(ang) > 0.001) {
+          const [px, py, pz] = p.pivot;
+          const artMat = p3dMul(p3dTranslate(px, py, pz), p3dMul(p3dAxisAngle(axis, ang), p3dTranslate(-px, -py, -pz)));
+          partModel = p3dMul(model, artMat);
+        }
+      }
+      if (partModel !== model) {
+        gl.uniformMatrix4fv(this.uModel, false, partModel);
+        gl.uniformMatrix4fv(this.uMVP, false, p3dMul(vp, partModel));
       } else {
         gl.uniformMatrix4fv(this.uModel, false, model);
         gl.uniformMatrix4fv(this.uMVP, false, mvp);
@@ -731,9 +771,20 @@ class Polestar3DViewer {
 
       let col = [bodyRgb[0], bodyRgb[1], bodyRgb[2], 1.0];
       let emissive = p.emissive;
-      if (p.kind === "glass") col = [0.07, 0.09, 0.13, 1.0];
-      else if (p.kind === "tire") col = [0.10, 0.11, 0.13, 1.0];
-      else if (p.kind === "rim") col = [0.76, 0.79, 0.84, 1.0];
+      if (p.kind === "glass") {
+        if (preheat) {
+          col = [0.07 + 0.44 * heatPulse, 0.09 + 0.19 * heatPulse, 0.13 + 0.02 * heatPulse, 1.0];
+        } else {
+          col = [0.07, 0.09, 0.13, 1.0];
+        }
+      } else if (p.kind === "tire") col = [0.10, 0.11, 0.13, 1.0];
+      else if (p.kind === "rim") {
+        if (batPre) {
+          col = [0.76 - 0.48 * batPulse, 0.79 + 0.06 * batPulse, 0.84 + 0.16 * batPulse, 1.0];
+        } else {
+          col = [0.76, 0.79, 0.84, 1.0];
+        }
+      }
       else if (p.kind === "tail") {
         const lLvl = atm.lightsLevel != null ? atm.lightsLevel : (atm.lightsOn ? 1.0 : 0.0);
         const dim = 0.55 + 0.45 * lLvl;
@@ -782,6 +833,71 @@ class Polestar3DViewer {
       gl.uniformMatrix4fv(this.pVP, false, vp);
       gl.uniform4fv(this.pCol, isSnow ? [0.95, 0.97, 1.0, 0.85] : [0.68, 0.82, 1.0, 0.55]);
       gl.drawArrays(isSnow ? gl.POINTS : gl.LINES, 0, coords.length / 3);
+    }
+
+    // 4. Preheat rising cabin heat wisps (above roof, warm amber)
+    if (preheat && this.pProg) {
+      const heatCoords = [];
+      for (let i = 0; i < 24; i++) {
+        const phase = i * 1.37;
+        const life = ((this.elapsed * 0.65 + (i / 24)) % 1.0);
+        const y0 = 1.25 + life * 0.85;
+        const y1 = y0 + 0.16;
+        const sway = Math.sin(this.elapsed * 2.4 + phase) * 0.06;
+        const lx = ((i % 4) - 1.5) * 0.28 + sway;
+        const lz = (Math.floor(i / 4) - 2.5) * 0.26;
+        const p0 = [
+          model[0] * lx + model[4] * y0 + model[8] * lz + model[12],
+          model[1] * lx + model[5] * y0 + model[9] * lz + model[13],
+          model[2] * lx + model[6] * y0 + model[10] * lz + model[14],
+        ];
+        const p1 = [
+          model[0] * (lx - sway * 0.4) + model[4] * y1 + model[8] * lz + model[12],
+          model[1] * (lx - sway * 0.4) + model[5] * y1 + model[9] * lz + model[13],
+          model[2] * (lx - sway * 0.4) + model[6] * y1 + model[10] * lz + model[14],
+        ];
+        heatCoords.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+      }
+      gl.useProgram(this.pProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.pBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(heatCoords), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(this.pPos);
+      gl.vertexAttribPointer(this.pPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(this.pVP, false, vp);
+      gl.uniform4fv(this.pCol, [1.0, 0.58, 0.18, 0.45 + 0.35 * heatPulse]);
+      gl.drawArrays(gl.LINES, 0, heatCoords.length / 3);
+    }
+
+    // 5. Battery preconditioning energy rails along lower sills (cool sky-blue)
+    if (batPre && this.pProg) {
+      const batCoords = [];
+      for (const side of [-0.94, 0.94]) {
+        for (let s = 0; s < 6; s++) {
+          const t0 = ((this.elapsed * 0.85 + s / 6) % 1.0);
+          const z0 = -1.15 + t0 * 2.15;
+          const z1 = z0 + 0.22;
+          const y = 0.27 + 0.02 * Math.sin(this.elapsed * 4.0 + s);
+          const p0 = [
+            model[0] * side + model[4] * y + model[8] * z0 + model[12],
+            model[1] * side + model[5] * y + model[9] * z0 + model[13],
+            model[2] * side + model[6] * y + model[10] * z0 + model[14],
+          ];
+          const p1 = [
+            model[0] * side + model[4] * y + model[8] * z1 + model[12],
+            model[1] * side + model[5] * y + model[9] * z1 + model[13],
+            model[2] * side + model[6] * y + model[10] * z1 + model[14],
+          ];
+          batCoords.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+        }
+      }
+      gl.useProgram(this.pProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.pBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(batCoords), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(this.pPos);
+      gl.vertexAttribPointer(this.pPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(this.pVP, false, vp);
+      gl.uniform4fv(this.pCol, [0.22, 0.78, 1.0, 0.55 + 0.35 * batPulse]);
+      gl.drawArrays(gl.LINES, 0, batCoords.length / 3);
     }
   }
 }
@@ -1065,16 +1181,23 @@ function parseGlbMeshes(arrayBuffer) {
     return "fixed";
   };
 
-  const buckets = {
-    body: [], glass: [], tire: [], rim: [], tail: [], head: [], fixed: [], head_glass: [],
-  };
+  const buckets = {};
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   const ident = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 
-  const visitNode = (nodeIdx, parentMat) => {
+  const detectArticulation = (name) => {
+    if (!name) return "";
+    if (name.includes("_ANC_Door_L_")) return "door_l";
+    if (name.includes("_ANC_Door_R_")) return "door_r";
+    if (name.includes("_SM_Hood_")) return "hood";
+    return "";
+  };
+
+  const visitNode = (nodeIdx, parentMat, parentArt = "") => {
     const node = json.nodes?.[nodeIdx];
     if (!node) return;
     const worldMat = p3dMul(parentMat, nodeLocalMat(node));
+    const articulation = detectArticulation(node.name) || parentArt;
 
     if (node.mesh !== undefined) {
       const mesh = json.meshes[node.mesh];
@@ -1087,7 +1210,9 @@ function parseGlbMeshes(arrayBuffer) {
 
         const mat = prim.material !== undefined ? json.materials?.[prim.material] : null;
         const kind = classifyMaterial(mat?.name || mesh.name || "");
-        const dst = buckets[kind] || buckets.fixed;
+        const bKey = articulation ? `${kind}:${articulation}` : kind;
+        if (!buckets[bKey]) buckets[bKey] = [];
+        const dst = buckets[bKey];
 
         const triCount = idx ? idx.length : pos.length / 3;
         for (let i = 0; i < triCount; i++) {
@@ -1116,13 +1241,13 @@ function parseGlbMeshes(arrayBuffer) {
     }
 
     for (const childIdx of node.children || []) {
-      visitNode(childIdx, worldMat);
+      visitNode(childIdx, worldMat, articulation);
     }
   };
 
   const scene = json.scenes?.[json.scene || 0];
   for (const rootIdx of scene?.nodes || []) {
-    visitNode(rootIdx, ident);
+    visitNode(rootIdx, ident, "");
   }
 
   const cx = (min[0] + max[0]) / 2;
@@ -1130,19 +1255,49 @@ function parseGlbMeshes(arrayBuffer) {
   const extent = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) || 1;
   const scale = 4.4 / extent;
 
-  const out = [];
-  for (const [kind, arr] of Object.entries(buckets)) {
+  const artBounds = {};
+  const scaledBuckets = {};
+  for (const [bKey, arr] of Object.entries(buckets)) {
     if (arr.length === 0) continue;
+    const [kind, art = ""] = bKey.split(":");
     const verts = new Float32Array(arr.length);
     for (let i = 0; i < arr.length; i += 6) {
-      verts[i]     = (arr[i]     - cx) * scale;
-      verts[i + 1] = (arr[i + 1] - min[1]) * scale;
-      verts[i + 2] = (arr[i + 2] - cz) * scale;
+      const sx = (arr[i] - cx) * scale;
+      const sy = (arr[i + 1] - min[1]) * scale;
+      const sz = (arr[i + 2] - cz) * scale;
+      verts[i] = sx;
+      verts[i + 1] = sy;
+      verts[i + 2] = sz;
       verts[i + 3] = arr[i + 3];
       verts[i + 4] = arr[i + 4];
       verts[i + 5] = arr[i + 5];
+      if (art) {
+        if (!artBounds[art]) {
+          artBounds[art] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+        }
+        const b = artBounds[art];
+        if (sx < b[0]) b[0] = sx; if (sx > b[3]) b[3] = sx;
+        if (sy < b[1]) b[1] = sy; if (sy > b[4]) b[4] = sy;
+        if (sz < b[2]) b[2] = sz; if (sz > b[5]) b[5] = sz;
+      }
     }
-    if (kind === "tire" || kind === "rim") {
+    scaledBuckets[bKey] = { kind, art, verts };
+  }
+
+  const artPivots = {};
+  for (const [art, b] of Object.entries(artBounds)) {
+    if (art === "door_l") {
+      artPivots[art] = [b[3], (b[1] + b[4]) / 2, b[5]];
+    } else if (art === "door_r") {
+      artPivots[art] = [b[0], (b[1] + b[4]) / 2, b[5]];
+    } else if (art === "hood") {
+      artPivots[art] = [(b[0] + b[3]) / 2, b[4], b[2]];
+    }
+  }
+
+  const out = [];
+  for (const { kind, art, verts } of Object.values(scaledBuckets)) {
+    if (!art && (kind === "tire" || kind === "rim")) {
       // Split into 4 wheel quadrants so each wheel spins around its own axle
       const quads = [[], [], [], []];
       for (let i = 0; i < verts.length; i += 18) {
@@ -1173,6 +1328,8 @@ function parseGlbMeshes(arrayBuffer) {
       verts,
       kind,
       baseColor: kind === "fixed" ? [0.11, 0.12, 0.14, 1.0] : null,
+      articulation: art || null,
+      pivot: art ? (artPivots[art] || null) : null,
     });
   }
   return out;
