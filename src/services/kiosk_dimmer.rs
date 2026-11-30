@@ -19,6 +19,13 @@ static LAST_DELTA: AtomicU8 = AtomicU8::new(0);
 static LAST_LUMA: AtomicU8 = AtomicU8::new(128);
 static PREVIEW_FRAME_UNTIL: AtomicU64 = AtomicU64::new(0);
 static BRIGHTNESS_PREVIEW_UNTIL: AtomicU64 = AtomicU64::new(0);
+static USER_ACTIVITY_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Record user interaction (mouse/touch/keyboard) to reset the idle timeout and wake if dimmed.
+pub fn record_activity() {
+    USER_ACTIVITY_SEQ.fetch_add(1, Ordering::Relaxed);
+    HAS_RECENT_MOTION.store(true, Ordering::Relaxed);
+}
 
 #[derive(Clone, Serialize)]
 pub struct KioskMotionStatus {
@@ -216,6 +223,7 @@ where
 
     let mut is_dimmed = false;
     let mut last_motion = Instant::now();
+    let mut seen_activity_seq = USER_ACTIVITY_SEQ.load(Ordering::Relaxed);
     let mut sustained_motion_since: Option<Instant> = None;
     let mut warn_logged = false;
     let mut preview_was_active = false;
@@ -255,8 +263,8 @@ where
                         continue;
                     }
 
-                    let delta = mean_abs_diff(&prev, &curr);
                     let luma = mean_luma(&curr);
+                    let delta = motion_score(&prev, &curr, luma);
                     LAST_DELTA.store(delta, Ordering::Relaxed);
                     LAST_LUMA.store(luma, Ordering::Relaxed);
                     std::mem::swap(&mut prev, &mut curr);
@@ -271,6 +279,21 @@ where
                         );
                     }
                     preview_was_active = previewing;
+
+                    let cur_activity_seq = USER_ACTIVITY_SEQ.load(Ordering::Relaxed);
+                    if cur_activity_seq != seen_activity_seq {
+                        seen_activity_seq = cur_activity_seq;
+                        last_motion = Instant::now();
+                        HAS_RECENT_MOTION.store(true, Ordering::Relaxed);
+                        sustained_motion_since = None;
+                        if is_dimmed {
+                            BRIGHTNESS_PREVIEW_UNTIL.store(0, Ordering::Relaxed);
+                            set_brightness_pct(active_target, &mut warn_logged);
+                            is_dimmed = false;
+                            IS_DIMMED.store(false, Ordering::Relaxed);
+                            on_dim_change(false);
+                        }
+                    }
 
                     if delta >= cfg.threshold {
                         last_motion = Instant::now();
@@ -347,13 +370,30 @@ fn spawn_ffmpeg(cfg: &KioskConfig) -> std::io::Result<Child> {
         .spawn()
 }
 
-fn mean_abs_diff(a: &[u8], b: &[u8]) -> u8 {
-    let sum: u64 = a
-        .iter()
-        .zip(b.iter())
-        .map(|(&x, &y)| x.abs_diff(y) as u64)
-        .sum();
-    (sum / a.len().max(1) as u64) as u8
+/// Noise-gated, 2x2-smoothed, low-light-compensated motion score (`0..=255`).
+fn motion_score(a: &[u8], b: &[u8], luma: u8) -> u8 {
+    if a.len() < FRAME_BYTES || b.len() < FRAME_BYTES {
+        return 0;
+    }
+    let noise_floor: u16 = if luma < 45 { 5 } else { 3 };
+    let mut sum: f32 = 0.0;
+    let mut blocks: usize = 0;
+
+    for y in (0..FRAME_H).step_by(2) {
+        let r0 = y * FRAME_W;
+        let r1 = (y + 1) * FRAME_W;
+        for x in (0..FRAME_W).step_by(2) {
+            let avg_a = (a[r0 + x] as u16 + a[r0 + x + 1] as u16 + a[r1 + x] as u16 + a[r1 + x + 1] as u16) >> 2;
+            let avg_b = (b[r0 + x] as u16 + b[r0 + x + 1] as u16 + b[r1 + x] as u16 + b[r1 + x + 1] as u16) >> 2;
+            let diff = avg_a.abs_diff(avg_b);
+            sum += diff.saturating_sub(noise_floor) as f32;
+            blocks += 1;
+        }
+    }
+
+    let mean_sig = sum / blocks.max(1) as f32;
+    let gain = (75.0 / (luma as f32).max(18.0)).clamp(1.0, 2.8) * 1.35;
+    (mean_sig * gain).round().clamp(0.0, 255.0) as u8
 }
 
 fn mean_luma(frame: &[u8]) -> u8 {

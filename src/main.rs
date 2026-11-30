@@ -1920,6 +1920,7 @@ struct KioskMotionUpdate {
     auto_ambient: Option<bool>,
     night_active_pct: Option<u8>,
     preview_pct: Option<u8>,
+    activity: Option<bool>,
 }
 
 async fn api_kiosk_motion_get(Query(q): Query<KioskMotionQuery>) -> Json<serde_json::Value> {
@@ -1953,6 +1954,12 @@ async fn api_kiosk_motion_get(Query(q): Query<KioskMotionQuery>) -> Json<serde_j
 }
 
 async fn api_kiosk_motion_post(Json(body): Json<KioskMotionUpdate>) -> impl IntoResponse {
+    if body.activity == Some(true) {
+        #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
+        services::kiosk_dimmer::record_activity();
+        return (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response();
+    }
+
     if let Some(pct) = body.preview_pct {
         #[cfg(all(target_os = "linux", feature = "linux-kiosk"))]
         {

@@ -7982,9 +7982,24 @@ setInterval(() => {
 
 let knownServerBootId = null;
 window.__mmScreenDimmed = false;
+let lastKioskActivitySentAt = 0;
+function reportKioskActivity(force = false) {
+  const now = Date.now();
+  if (!force && now - lastKioskActivitySentAt < 3000) return;
+  lastKioskActivitySentAt = now;
+  fetch("/api/kiosk/motion", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ activity: true }),
+  }).catch(() => {});
+}
+["pointermove", "touchstart", "keydown", "wheel"].forEach((evName) => {
+  window.addEventListener(evName, () => reportKioskActivity(false), { passive: true });
+});
 window.addEventListener("pointerdown", (e) => {
   const target = /** @type {HTMLElement | null} */ (e.target);
   if (target && (target.closest("#corner-sleep-btn") || target.closest("#btn-nightstand-style"))) return;
+  reportKioskActivity(window.__mmScreenDimmed);
   if (window.__mmScreenDimmed) {
     setScreenDimmed(false);
   }
