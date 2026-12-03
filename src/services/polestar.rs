@@ -16,6 +16,9 @@ const OIDC_BASE_URL: &str = "https://polestarid.eu.polestar.com";
 const OIDC_CLIENT_ID: &str = "l3oopkc_10";
 const OIDC_REDIRECT_URI: &str = "https://www.polestar.com/sign-in-callback";
 const OIDC_SCOPE: &str = "openid profile email customer:attributes";
+const CMD_OIDC_CLIENT_ID: &str = "lp8dyrd_10";
+const CMD_OIDC_REDIRECT_URI: &str = "polestar-explore://explore.polestar.com";
+const CMD_OIDC_SCOPE: &str = "openid profile email customer:attributes customer:attributes:write";
 const GRAPHQL_URL: &str = "https://pc-api.polestar.com/eu-north-1/mystar-v2";
 const C3_DISCOVERY_URL: &str = "https://cnepmob.volvocars.com/";
 const C3_ACCEPT_HEADER: &str = "application/volvo.cloud.cnepmob.v1+json";
@@ -84,6 +87,8 @@ struct StoredPolestarToken {
     access_token: String,
     refresh_token: String,
     expires_at: u64,
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -125,6 +130,43 @@ pub struct InvocationResult {
     pub id: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PolestarDepartureState {
+    pub target_unix: u64,
+    pub mode: String, // "immediate" | "timer"
+    pub target_temp_c: f32,
+    pub battery_conditioning: bool,
+    pub destination: Option<String>,
+    pub created_at: u64,
+    #[serde(default)]
+    pub timer_id: Option<String>,
+    #[serde(default)]
+    pub timer_index: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PolestarTimerItem {
+    pub timer_id: String,
+    pub index: u32,
+    pub hour: Option<u32>,
+    pub minute: Option<u32>,
+    pub offset_minutes: Option<i32>,
+    pub activated: bool,
+    pub repeat: bool,
+    pub weekdays: Vec<u32>,
+    pub start_date: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct PolestarTimersDump {
+    pub id: String,
+    pub vin: String,
+    pub timers: Vec<PolestarTimerItem>,
+    pub pending: Vec<PolestarTimerItem>,
+    pub pending_delete: Vec<PolestarTimerItem>,
+    pub updated_at: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PolestarStatus {
     pub configured: bool,
@@ -150,6 +192,7 @@ pub struct PolestarStatus {
     pub exterior: Option<PolestarExteriorStatus>,
     pub climate: Option<PolestarClimateStatus>,
     pub battery_preconditioning: bool,
+    pub departure: Option<PolestarDepartureState>,
     pub error: Option<String>,
     pub updated_at: u64,
 }
@@ -180,6 +223,7 @@ impl Default for PolestarStatus {
             exterior: None,
             climate: None,
             battery_preconditioning: false,
+            departure: None,
             error: None,
             updated_at: 0,
         }
@@ -213,6 +257,68 @@ fn credentials_path() -> PathBuf {
     data_dir()
         .map(|d| d.join("polestar_credentials.json"))
         .unwrap_or_else(|| PathBuf::from(".mm_polestar_credentials.json"))
+}
+
+fn departure_path() -> PathBuf {
+    data_dir()
+        .map(|d| d.join("polestar_departure.json"))
+        .unwrap_or_else(|| PathBuf::from(".mm_polestar_departure.json"))
+}
+
+fn departure_state_cache() -> &'static Mutex<Option<Option<PolestarDepartureState>>> {
+    static CACHE: OnceLock<Mutex<Option<Option<PolestarDepartureState>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn departure_generation() -> &'static std::sync::atomic::AtomicU64 {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    &GEN
+}
+
+fn load_active_departure() -> Option<PolestarDepartureState> {
+    let now = now_secs();
+    if let Ok(mut guard) = departure_state_cache().lock() {
+        if guard.is_none() {
+            let loaded = std::fs::read_to_string(departure_path())
+                .ok()
+                .and_then(|raw| serde_json::from_str::<PolestarDepartureState>(&raw).ok());
+            *guard = Some(loaded);
+        }
+        if let Some(Some(ref dep)) = *guard {
+            if now <= dep.target_unix.saturating_add(600) {
+                return Some(dep.clone());
+            }
+            // Expired beyond Polestar's ~10m post-departure hold window.
+            // For "timer" mode, keep the file on disk until sweep_expired_departure() deletes it from Chronos.
+            let is_timer = dep.mode == "timer";
+            *guard = Some(None);
+            if !is_timer {
+                let _ = std::fs::remove_file(departure_path());
+            }
+        }
+    }
+    None
+}
+
+fn save_active_departure(dep: Option<PolestarDepartureState>) {
+    match &dep {
+        Some(d) => {
+            if let Ok(json) = serde_json::to_string_pretty(d) {
+                write_private_file(departure_path(), json);
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(departure_path());
+        }
+    }
+    if let Ok(mut guard) = departure_state_cache().lock() {
+        *guard = Some(dep.clone());
+    }
+    if let Ok(mut guard) = status_cache().lock() {
+        if let Some(cached) = guard.as_mut() {
+            cached.status.departure = dep;
+        }
+    }
 }
 
 fn write_private_file(path: PathBuf, content: String) {
@@ -364,6 +470,26 @@ fn authenticate_with_credentials(
     password: &str,
     vin_override: Option<String>,
 ) -> Result<StoredPolestarToken, String> {
+    authenticate_with_oauth(
+        email,
+        password,
+        vin_override,
+        OIDC_CLIENT_ID,
+        OIDC_REDIRECT_URI,
+        OIDC_SCOPE,
+        true,
+    )
+}
+
+fn authenticate_with_oauth(
+    email: &str,
+    password: &str,
+    vin_override: Option<String>,
+    client_id: &str,
+    redirect_uri: &str,
+    scope: &str,
+    persist: bool,
+) -> Result<StoredPolestarToken, String> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(15))
@@ -382,9 +508,9 @@ fn authenticate_with_credentials(
 
     let oidc_query = format!(
         "response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge_method=S256&code_challenge={}&response_mode=query",
-        url_encode(OIDC_CLIENT_ID),
-        url_encode(OIDC_REDIRECT_URI),
-        url_encode(OIDC_SCOPE),
+        url_encode(client_id),
+        url_encode(redirect_uri),
+        url_encode(scope),
         url_encode(&state),
         challenge
     );
@@ -412,7 +538,7 @@ fn authenticate_with_credentials(
         if let Some(loc) = resp.header("location") {
             if !loc.contains("/cb.openid") {
                 if let Some(code) = extract_query_param(loc, "code") {
-                    return exchange_auth_code(&agent, email, vin_override, &code, &verifier);
+                    return exchange_auth_code(&agent, email, vin_override, &code, &verifier, client_id, redirect_uri, persist);
                 }
             }
             let next = resolve_url(OIDC_BASE_URL, loc);
@@ -548,7 +674,7 @@ fn authenticate_with_credentials(
         "Polestar login failed (check email/password or 2FA requirement)".to_string()
     })?;
 
-    exchange_auth_code(&agent, email, vin_override, &code, &verifier)
+    exchange_auth_code(&agent, email, vin_override, &code, &verifier, client_id, redirect_uri, persist)
 }
 
 fn exchange_auth_code(
@@ -557,14 +683,17 @@ fn exchange_auth_code(
     vin_override: Option<String>,
     code: &str,
     verifier: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    persist: bool,
 ) -> Result<StoredPolestarToken, String> {
     let resp = agent
         .post(OIDC_TOKEN_URL)
         .send_form(&[
             ("grant_type", "authorization_code"),
-            ("client_id", OIDC_CLIENT_ID),
+            ("client_id", client_id),
             ("code", code),
-            ("redirect_uri", OIDC_REDIRECT_URI),
+            ("redirect_uri", redirect_uri),
             ("code_verifier", verifier),
         ])
         .map_err(|e| format!("Polestar token exchange failed: {e}"))?;
@@ -589,8 +718,11 @@ fn exchange_auth_code(
         access_token,
         refresh_token,
         expires_at: now_secs() + expires_in.saturating_sub(30),
+        client_id: Some(client_id.to_string()),
     };
-    save_token(&tok);
+    if persist {
+        save_token(&tok);
+    }
     Ok(tok)
 }
 
@@ -627,6 +759,7 @@ fn refresh_access_token(tok: &StoredPolestarToken) -> Result<StoredPolestarToken
         access_token,
         refresh_token,
         expires_at: now_secs() + expires_in.saturating_sub(30),
+        client_id: Some(OIDC_CLIENT_ID.to_string()),
     };
     save_token(&updated);
     Ok(updated)
@@ -634,19 +767,21 @@ fn refresh_access_token(tok: &StoredPolestarToken) -> Result<StoredPolestarToken
 
 fn ensure_valid_token() -> Result<Option<StoredPolestarToken>, String> {
     if let Some(tok) = load_token() {
-        // Refresh proactively 60s before expiry so rotating refresh tokens stay fresh
-        if now_secs() + 60 < tok.expires_at {
-            return Ok(Some(tok));
-        }
-        match refresh_access_token(&tok) {
-            Ok(refreshed) => return Ok(Some(refreshed)),
-            Err(e) => {
-                // If env or saved credentials exist, try re-authenticating transparently
-                if let Some((email, pass, vin)) = stored_or_env_credentials() {
-                    let fresh = authenticate_with_credentials(&email, &pass, vin)?;
-                    return Ok(Some(fresh));
+        if tok.client_id.as_deref() == Some(OIDC_CLIENT_ID) {
+            // Refresh proactively 60s before expiry so rotating refresh tokens stay fresh
+            if now_secs() + 60 < tok.expires_at {
+                return Ok(Some(tok));
+            }
+            match refresh_access_token(&tok) {
+                Ok(refreshed) => return Ok(Some(refreshed)),
+                Err(e) => {
+                    // If env or saved credentials exist, try re-authenticating transparently
+                    if let Some((email, pass, vin)) = stored_or_env_credentials() {
+                        let fresh = authenticate_with_credentials(&email, &pass, vin)?;
+                        return Ok(Some(fresh));
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
         }
     }
@@ -896,6 +1031,7 @@ fn fetch_live_status(tok: &StoredPolestarToken) -> Result<PolestarStatus, String
         exterior: None,
         climate: None,
         battery_preconditioning: battery_precond_state().lock().map(|g| *g).unwrap_or(false),
+        departure: load_active_departure(),
         error: None,
         updated_at: now_secs(),
     })
@@ -975,6 +1111,7 @@ pub fn connect_polestar(
 pub fn disconnect_polestar() {
     let _ = std::fs::remove_file(token_path());
     let _ = std::fs::remove_file(credentials_path());
+    save_active_departure(None);
     if let Ok(mut guard) = status_cache().lock() {
         *guard = None;
     }
@@ -1081,8 +1218,8 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
-fn decode_proto_fields(buf: &[u8]) -> HashMap<u32, ProtoVal<'_>> {
-    let mut map = HashMap::new();
+fn decode_proto_all_fields(buf: &[u8]) -> Vec<(u32, ProtoVal<'_>)> {
+    let mut list = Vec::new();
     let mut pos = 0;
     while pos < buf.len() {
         let Some(tag) = read_varint(buf, &mut pos) else {
@@ -1093,7 +1230,7 @@ fn decode_proto_fields(buf: &[u8]) -> HashMap<u32, ProtoVal<'_>> {
         match wire {
             0 => {
                 if let Some(v) = read_varint(buf, &mut pos) {
-                    map.insert(field, ProtoVal::Varint(v));
+                    list.push((field, ProtoVal::Varint(v)));
                 } else {
                     break;
                 }
@@ -1102,7 +1239,7 @@ fn decode_proto_fields(buf: &[u8]) -> HashMap<u32, ProtoVal<'_>> {
                 if pos + 8 <= buf.len() {
                     let v = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap());
                     pos += 8;
-                    map.insert(field, ProtoVal::Fixed64(v));
+                    list.push((field, ProtoVal::Fixed64(v)));
                 } else {
                     break;
                 }
@@ -1111,7 +1248,7 @@ fn decode_proto_fields(buf: &[u8]) -> HashMap<u32, ProtoVal<'_>> {
                 if let Some(len) = read_varint(buf, &mut pos) {
                     let len = len as usize;
                     if pos + len <= buf.len() {
-                        map.insert(field, ProtoVal::Bytes(&buf[pos..pos + len]));
+                        list.push((field, ProtoVal::Bytes(&buf[pos..pos + len])));
                         pos += len;
                     } else {
                         break;
@@ -1124,13 +1261,21 @@ fn decode_proto_fields(buf: &[u8]) -> HashMap<u32, ProtoVal<'_>> {
                 if pos + 4 <= buf.len() {
                     let v = u32::from_le_bytes(buf[pos..pos + 4].try_into().unwrap());
                     pos += 4;
-                    map.insert(field, ProtoVal::Fixed32(v));
+                    list.push((field, ProtoVal::Fixed32(v)));
                 } else {
                     break;
                 }
             }
             _ => break,
         }
+    }
+    list
+}
+
+fn decode_proto_fields(buf: &[u8]) -> HashMap<u32, ProtoVal<'_>> {
+    let mut map = HashMap::new();
+    for (field, val) in decode_proto_all_fields(buf) {
+        map.insert(field, val);
     }
     map
 }
@@ -1380,13 +1525,20 @@ async fn connect_c3_channel(access_token: &str) -> Result<tonic::transport::Chan
     endpoint.connect().await.map_err(|e| format!("C3 connect failed: {e}"))
 }
 
-async fn c3_unary_call(
+async fn prepare_c3_grpc(
     channel: tonic::transport::Channel,
     access_token: &str,
     vin: &str,
     path: &'static str,
     payload: Vec<u8>,
-) -> Result<Vec<u8>, String> {
+) -> Result<
+    (
+        tonic::client::Grpc<tonic::transport::Channel>,
+        tonic::Request<Vec<u8>>,
+        http::uri::PathAndQuery,
+    ),
+    String,
+> {
     let mut client = tonic::client::Grpc::new(channel);
     client
         .ready()
@@ -1406,13 +1558,109 @@ async fn c3_unary_call(
     let path_uri: http::uri::PathAndQuery = path
         .parse()
         .map_err(|e| format!("Invalid gRPC path: {e}"))?;
+    Ok((client, req, path_uri))
+}
 
-    let resp = client
-        .unary(req, path_uri, RawBytesCodec)
-        .await
-        .map_err(|e| format!("gRPC {path} failed: {e}"))?;
+async fn c3_unary_call(
+    channel: tonic::transport::Channel,
+    access_token: &str,
+    vin: &str,
+    path: &'static str,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let (mut client, req, path_uri) =
+        prepare_c3_grpc(channel, access_token, vin, path, payload).await?;
+    let resp = tokio::time::timeout(
+        Duration::from_secs(15),
+        client.unary(req, path_uri, RawBytesCodec),
+    )
+    .await
+    .map_err(|_| format!("gRPC {path} timed out"))?
+    .map_err(|e| format!("gRPC {path} failed: {e}"))?;
 
     Ok(resp.into_inner())
+}
+
+async fn c3_server_stream_first(
+    channel: tonic::transport::Channel,
+    access_token: &str,
+    vin: &str,
+    path: &'static str,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let (mut client, req, path_uri) =
+        prepare_c3_grpc(channel, access_token, vin, path, payload).await?;
+    let resp = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.server_streaming(req, path_uri, RawBytesCodec),
+    )
+    .await
+    .map_err(|_| format!("gRPC {path} timed out"))?
+    .map_err(|e| format!("gRPC {path} failed: {e}"))?;
+
+    let mut stream = resp.into_inner();
+    let first = tokio::time::timeout(Duration::from_secs(10), stream.message())
+        .await
+        .map_err(|_| format!("gRPC {path} stream timed out"))?
+        .map_err(|e| format!("gRPC {path} stream error: {e}"))?;
+    first.ok_or_else(|| format!("gRPC {path} returned empty stream"))
+}
+
+/// Calls a server-streaming Chronos mutation RPC (`SetTimers` / `DeleteTimer`) and
+/// drains status frames until the server closes the stream or a terminal status arrives.
+async fn c3_server_stream_until_done(
+    channel: tonic::transport::Channel,
+    access_token: &str,
+    vin: &str,
+    path: &'static str,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let (mut client, req, path_uri) =
+        prepare_c3_grpc(channel, access_token, vin, path, payload).await?;
+    let resp = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.server_streaming(req, path_uri, RawBytesCodec),
+    )
+    .await
+    .map_err(|_| format!("gRPC {path} timed out"))?
+    .map_err(|e| format!("gRPC {path} failed: {e}"))?;
+
+    let mut stream = resp.into_inner();
+    let mut last: Option<Vec<u8>> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(18);
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem = deadline - now;
+        match tokio::time::timeout(rem, stream.message()).await {
+            Ok(Ok(Some(msg))) => {
+                let parsed = parse_chronos_status_response(&msg);
+                eprintln!(
+                    "[polestar] {path} frame: status={} ok={} msg={:?}",
+                    parsed.status, parsed.ok, parsed.message
+                );
+                let terminal = matches!(
+                    parsed.status.as_str(),
+                    "SYNCED" | "CAR_OFFLINE" | "CAR_ERROR" | "ERROR" | "REPLACED" | "UNKNOWN_ERROR"
+                );
+                last = Some(msg);
+                if terminal {
+                    break;
+                }
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                if last.is_some() {
+                    break;
+                }
+                return Err(format!("gRPC {path} stream error: {e}"));
+            }
+            Err(_) => break,
+        }
+    }
+    last.ok_or_else(|| format!("gRPC {path} returned empty stream"))
 }
 
 async fn grpc_location_call(
@@ -1485,9 +1733,10 @@ pub async fn enrich_with_location(status: &mut PolestarStatus) {
     if let Ok(guard) = battery_precond_state().lock() {
         status.battery_preconditioning = *guard;
     }
+    status.departure = load_active_departure();
     let need_location = status.latitude.is_none() || status.longitude.is_none() || status.location_address.is_none();
     let need_exterior = status.exterior.is_none();
-    let need_climate = status.climate.is_none();
+    let need_climate = status.climate.as_ref().map(|c| c.running_status == "pending").unwrap_or(true);
     if !need_location && !need_exterior && !need_climate {
         return;
     }
@@ -1569,7 +1818,63 @@ pub async fn enrich_with_location(status: &mut PolestarStatus) {
             cached.status.exterior = status.exterior.clone();
             cached.status.climate = status.climate.clone();
             cached.status.battery_preconditioning = status.battery_preconditioning;
+            cached.status.departure = status.departure.clone();
         }
+    }
+}
+
+fn cmd_token_cache() -> &'static Mutex<Option<StoredPolestarToken>> {
+    static CMD_CACHE: OnceLock<Mutex<Option<StoredPolestarToken>>> = OnceLock::new();
+    CMD_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn ensure_valid_cmd_token() -> Result<String, String> {
+    if let Ok(guard) = cmd_token_cache().lock() {
+        if let Some(tok) = guard.as_ref() {
+            if now_secs() + 60 < tok.expires_at {
+                return Ok(tok.access_token.clone());
+            }
+        }
+    }
+    let (email, pass, vin) = stored_or_env_credentials()
+        .ok_or_else(|| "Polestar credentials required for vehicle commands".to_string())?;
+    let tok = authenticate_with_oauth(
+        &email,
+        &pass,
+        vin,
+        CMD_OIDC_CLIENT_ID,
+        CMD_OIDC_REDIRECT_URI,
+        CMD_OIDC_SCOPE,
+        false,
+    )?;
+    let access = tok.access_token.clone();
+    if let Ok(mut guard) = cmd_token_cache().lock() {
+        *guard = Some(tok);
+    }
+    Ok(access)
+}
+
+fn cmd_in_flight_flag() -> &'static std::sync::atomic::AtomicBool {
+    static FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    &FLAG
+}
+
+struct CmdFlightGuard;
+impl CmdFlightGuard {
+    fn acquire() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        if cmd_in_flight_flag()
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("A Polestar command is already in progress. Please wait.".into());
+        }
+        Ok(Self)
+    }
+}
+impl Drop for CmdFlightGuard {
+    fn drop(&mut self) {
+        cmd_in_flight_flag().store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1590,10 +1895,859 @@ async fn resolve_token_and_vin() -> Result<(String, String), String> {
             st.vin
         }
     };
-    Ok((tok.access_token, vin))
+    let cmd_token = tokio::task::spawn_blocking(ensure_valid_cmd_token)
+        .await
+        .map_err(|e| format!("Command token join error: {e}"))??;
+    Ok((cmd_token, vin))
+}
+
+fn encode_chronos_request(vin: &str) -> Vec<u8> {
+    let mut tz = Vec::new();
+    push_varint(&mut tz, (1 << 3) | 0);
+    push_varint(&mut tz, 0); // offsetMinutes = 0 (UTC)
+    let mut out = Vec::with_capacity(16 + vin.len());
+    push_len_field(&mut out, 2, vin.as_bytes());
+    push_len_field(&mut out, 3, b"mm-dashboard");
+    push_len_field(&mut out, 4, &tz);
+    out
+}
+
+fn encode_timer_settings_request(vin: &str, temp_c: f32) -> Vec<u8> {
+    let req = encode_chronos_request(vin);
+    let mut settings = Vec::new();
+    push_varint(&mut settings, (3 << 3) | 5);
+    settings.extend_from_slice(&temp_c.to_le_bytes());
+    push_varint(&mut settings, (4 << 3) | 0);
+    push_varint(&mut settings, 1); // is_compartment_temperature_requested = true
+    push_varint(&mut settings, (5 << 3) | 0);
+    push_varint(&mut settings, 2); // BP_WHEN_PLUGGED
+    let mut out = Vec::with_capacity(req.len() + settings.len() + 4);
+    push_len_field(&mut out, 1, &req);
+    push_len_field(&mut out, 2, &settings);
+    out
+}
+
+fn utc_ymd_hm(unix_secs: u64) -> (u32, u32, u32, u32, u32) {
+    let days = (unix_secs / 86400) as i64;
+    let rem = unix_secs % 86400;
+    let hour = (rem / 3600) as u32;
+    let minute = ((rem % 3600) / 60) as u32;
+    // Howard Hinnant's civil_from_days
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + if m <= 2 { 1 } else { 0 }) as u32;
+    (year, m as u32, d as u32, hour, minute)
+}
+
+fn encode_get_timers_request(vin: &str) -> Vec<u8> {
+    let req = encode_chronos_request(vin);
+    let mut out = Vec::with_capacity(req.len() + 4);
+    push_len_field(&mut out, 1, &req);
+    out
+}
+
+fn encode_delete_timer_request(vin: &str, timer_id: &str) -> Vec<u8> {
+    let req = encode_chronos_request(vin);
+    let mut out = Vec::with_capacity(req.len() + timer_id.len() + 8);
+    push_len_field(&mut out, 1, &req);
+    push_len_field(&mut out, 2, timer_id.as_bytes());
+    out
+}
+
+fn parse_parking_climate_timer(buf: &[u8]) -> PolestarTimerItem {
+    let all = decode_proto_all_fields(buf);
+    let mut timer_id = String::new();
+    let mut index = 0u32;
+    let mut hour = None;
+    let mut minute = None;
+    let mut offset_minutes = None;
+    let mut activated = false;
+    let mut repeat = false;
+    let mut weekdays = Vec::new();
+    let mut start_date = None;
+
+    for (field, val) in all {
+        match (field, val) {
+            (1, ProtoVal::Bytes(b)) => timer_id = String::from_utf8_lossy(b).to_string(),
+            (2, ProtoVal::Varint(v)) => index = v as u32,
+            (3, ProtoVal::Bytes(b)) => {
+                let dt = decode_proto_fields(b);
+                if let Some(ProtoVal::Varint(h)) = dt.get(&1) {
+                    hour = Some(*h as u32);
+                }
+                if let Some(ProtoVal::Varint(m)) = dt.get(&2) {
+                    minute = Some(*m as u32);
+                }
+                if let Some(ProtoVal::Bytes(tz_b)) = dt.get(&3) {
+                    let tz = decode_proto_fields(tz_b);
+                    if let Some(ProtoVal::Varint(off)) = tz.get(&1) {
+                        offset_minutes = Some(*off as i32);
+                    }
+                }
+            }
+            (4, ProtoVal::Varint(v)) => activated = v != 0,
+            (5, ProtoVal::Varint(v)) => repeat = v != 0,
+            (6, ProtoVal::Varint(v)) => weekdays.push(v as u32),
+            (6, ProtoVal::Bytes(packed)) => {
+                let mut pos = 0;
+                while pos < packed.len() {
+                    if let Some(v) = read_varint(packed, &mut pos) {
+                        weekdays.push(v as u32);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            (8, ProtoVal::Bytes(b)) => {
+                let d = decode_proto_fields(b);
+                let y = match d.get(&1) { Some(ProtoVal::Varint(v)) => *v, _ => 0 };
+                let mo = match d.get(&2) { Some(ProtoVal::Varint(v)) => *v, _ => 0 };
+                let da = match d.get(&3) { Some(ProtoVal::Varint(v)) => *v, _ => 0 };
+                if y > 0 {
+                    start_date = Some(format!("{y:04}-{mo:02}-{da:02}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    PolestarTimerItem {
+        timer_id,
+        index,
+        hour,
+        minute,
+        offset_minutes,
+        activated,
+        repeat,
+        weekdays,
+        start_date,
+    }
+}
+
+fn parse_get_timers_response(buf: &[u8]) -> PolestarTimersDump {
+    let mut dump = PolestarTimersDump::default();
+    for (field, val) in decode_proto_all_fields(buf) {
+        match (field, val) {
+            (1, ProtoVal::Bytes(b)) => dump.id = String::from_utf8_lossy(b).to_string(),
+            (2, ProtoVal::Bytes(b)) => dump.vin = String::from_utf8_lossy(b).to_string(),
+            (3, ProtoVal::Bytes(b)) => dump.timers.push(parse_parking_climate_timer(b)),
+            (4, ProtoVal::Bytes(b)) => dump.pending.push(parse_parking_climate_timer(b)),
+            (5, ProtoVal::Bytes(b)) => dump.pending_delete.push(parse_parking_climate_timer(b)),
+            (6, ProtoVal::Varint(v)) => dump.updated_at = v,
+            _ => {}
+        }
+    }
+    dump
+}
+
+fn parse_chronos_status_response(buf: &[u8]) -> InvocationResult {
+    let f = decode_proto_fields(buf);
+    let id = match f.get(&1) {
+        Some(ProtoVal::Bytes(b)) if !b.is_empty() => Some(String::from_utf8_lossy(b).to_string()),
+        _ => None,
+    };
+    let code = match f.get(&3) {
+        Some(ProtoVal::Varint(v)) => *v,
+        _ => 0,
+    };
+    let status = match code {
+        0 => "UNKNOWN_ERROR",
+        1 => "SENT",
+        2 => "DELIVERED",
+        3 => "SUCCESS",
+        4 => "SYNCED",
+        5 => "CAR_OFFLINE",
+        6 => "CAR_ERROR",
+        7 => "ERROR",
+        8 => "REPLACED",
+        _ => "UNRECOGNIZED",
+    }
+    .to_string();
+    let message = match f.get(&4) {
+        Some(ProtoVal::Bytes(b)) if !b.is_empty() => Some(String::from_utf8_lossy(b).to_string()),
+        _ => None,
+    };
+    let ok = matches!(code, 1 | 2 | 3 | 4);
+    InvocationResult { ok, status, message, id }
+}
+
+fn generate_uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::getrandom(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+fn encode_set_timers_request(
+    vin: &str,
+    target_unix_secs: Option<u64>,
+    timer_id: Option<&str>,
+    index: u32,
+) -> Vec<u8> {
+    let req = encode_chronos_request(vin);
+    let mut out = Vec::with_capacity(req.len() + 96);
+    push_len_field(&mut out, 1, &req);
+    if let Some(ts) = target_unix_secs {
+        let (_, _, _, hour, minute) = utc_ymd_hm(ts);
+        let mut tz = Vec::new();
+        push_varint(&mut tz, (1 << 3) | 0);
+        push_varint(&mut tz, 0);
+        let mut ready_at = Vec::new();
+        push_varint(&mut ready_at, (1 << 3) | 0);
+        push_varint(&mut ready_at, hour as u64);
+        push_varint(&mut ready_at, (2 << 3) | 0);
+        push_varint(&mut ready_at, minute as u64);
+        push_len_field(&mut ready_at, 3, &tz);
+
+        let mut timer = Vec::new();
+        if let Some(tid) = timer_id.filter(|s| !s.is_empty()) {
+            push_len_field(&mut timer, 1, tid.as_bytes()); // field 1 = string timer_id (wire type 2!)
+        }
+        push_varint(&mut timer, (2 << 3) | 0);
+        push_varint(&mut timer, index as u64); // field 2 = int32 index
+        push_len_field(&mut timer, 3, &ready_at);
+        push_varint(&mut timer, (4 << 3) | 0);
+        push_varint(&mut timer, 1); // activated = true
+        let weekday = (((ts / 86400) + 3) % 7) + 1; // 1=MONDAY .. 7=SUNDAY
+        push_varint(&mut timer, (5 << 3) | 0);
+        push_varint(&mut timer, 0); // repeat = false
+        push_len_field(&mut timer, 6, &[weekday as u8]); // field 6 = repeated Weekday weekdays (packed)
+        push_len_field(&mut out, 2, &timer);
+    }
+    push_varint(&mut out, (3 << 3) | 0);
+    push_varint(&mut out, 1); // timeIsUtc0 = true
+    out
+}
+
+pub async fn get_timers() -> Result<PolestarTimersDump, String> {
+    let (token, vin) = resolve_token_and_vin().await?;
+    let channel = connect_c3_channel(&token).await?;
+    let bytes = c3_server_stream_first(
+        channel,
+        &token,
+        &vin,
+        "/chronos.services.v1.ParkingClimateTimerService/GetTimers",
+        encode_get_timers_request(&vin),
+    )
+    .await?;
+    Ok(parse_get_timers_response(&bytes))
+}
+
+async fn chronos_delete_timer(
+    channel: tonic::transport::Channel,
+    access_token: &str,
+    vin: &str,
+    timer_id: &str,
+) -> Result<Vec<u8>, String> {
+    c3_server_stream_until_done(
+        channel,
+        access_token,
+        vin,
+        "/chronos.services.v1.ParkingClimateTimerService/DeleteTimer",
+        encode_delete_timer_request(vin, timer_id),
+    )
+    .await
+}
+
+pub async fn delete_timer(timer_id: &str) -> Result<InvocationResult, String> {
+    let tid = timer_id.trim();
+    if tid.is_empty() {
+        return Err("timer_id is required".into());
+    }
+    let _guard = CmdFlightGuard::acquire()?;
+    let (token, vin) = resolve_token_and_vin().await?;
+    let channel = connect_c3_channel(&token).await?;
+    let bytes = chronos_delete_timer(channel, &token, &vin, tid).await?;
+    Ok(parse_chronos_status_response(&bytes))
+}
+
+pub async fn delete_all_timers() -> Result<InvocationResult, String> {
+    use std::sync::atomic::Ordering;
+    let _guard = CmdFlightGuard::acquire()?;
+    let (token, vin) = resolve_token_and_vin().await?;
+    let channel = connect_c3_channel(&token).await?;
+    let mut deleted = 0usize;
+    let mut rate_limited = false;
+    for attempt in 0..12 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        let bytes = c3_server_stream_first(
+            channel.clone(),
+            &token,
+            &vin,
+            "/chronos.services.v1.ParkingClimateTimerService/GetTimers",
+            encode_get_timers_request(&vin),
+        )
+        .await?;
+        let dump = parse_get_timers_response(&bytes);
+        let next_tid = dump
+            .pending
+            .into_iter()
+            .chain(dump.timers.into_iter())
+            .map(|t| t.timer_id)
+            .find(|id| !id.is_empty());
+        let Some(tid) = next_tid else {
+            break;
+        };
+        match chronos_delete_timer(channel.clone(), &token, &vin, &tid).await {
+            Ok(resp) => {
+                if parse_chronos_status_response(&resp).ok {
+                    deleted += 1;
+                }
+            }
+            Err(e) if e.contains("ResourceExhausted") || e.contains("ratelimited") => {
+                rate_limited = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    if rate_limited {
+        return Err(format!(
+            "Rate limited by Polestar after deleting {deleted} timers — wait a minute and try again"
+        ));
+    }
+    departure_generation().fetch_add(1, Ordering::SeqCst);
+    departure_timer_active_flag().store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = managed_precond_timer_id().lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = battery_precond_state().lock() {
+        *guard = false;
+    }
+    if let Ok(mut guard) = status_cache().lock() {
+        if let Some(cached) = guard.as_mut() {
+            cached.status.battery_preconditioning = false;
+            cached.status.departure = None;
+        }
+    }
+    save_active_departure(None);
+    Ok(InvocationResult {
+        ok: true,
+        status: if deleted == 0 { "EMPTY".into() } else { "SYNCED".into() },
+        message: Some(if deleted == 0 {
+            "No timers to delete".into()
+        } else {
+            format!("Deleted {deleted} timers")
+        }),
+        id: None,
+    })
+}
+
+fn departure_timer_active_flag() -> &'static std::sync::atomic::AtomicBool {
+    static FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    &FLAG
+}
+
+fn managed_precond_timer_id() -> &'static Mutex<Option<String>> {
+    static ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    ID.get_or_init(|| Mutex::new(None))
+}
+
+async fn pick_timer_index(channel: tonic::transport::Channel, token: &str, vin: &str, existing_id: Option<&str>) -> u32 {
+    if let Ok(bytes) = c3_server_stream_first(
+        channel,
+        token,
+        vin,
+        "/chronos.services.v1.ParkingClimateTimerService/GetTimers",
+        encode_get_timers_request(vin),
+    )
+    .await
+    {
+        let dump = parse_get_timers_response(&bytes);
+        if let Some(tid) = existing_id {
+            if let Some(found) = dump.timers.iter().chain(dump.pending.iter()).find(|t| t.timer_id == tid) {
+                return found.index;
+            }
+        }
+        let used: std::collections::HashSet<u32> = dump
+            .timers
+            .iter()
+            .chain(dump.pending.iter())
+            .map(|t| t.index)
+            .collect();
+        for idx in 0..8 {
+            if !used.contains(&idx) {
+                return idx;
+            }
+        }
+    }
+    0
+}
+
+async fn sync_departure_battery_precond(
+    channel: tonic::transport::Channel,
+    token: &str,
+    vin: &str,
+    start: bool,
+    temp_c: f32,
+) {
+    use std::sync::atomic::Ordering;
+    if start {
+        // Do not overwrite an explicit user-scheduled departure timer
+        if load_active_departure()
+            .as_ref()
+            .map(|d| d.mode == "timer")
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let is_plugged = status_cache()
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| {
+                c.status.charger_connected == Some(true)
+                    || c.status.charging_status.eq_ignore_ascii_case("Charging")
+            }))
+            .unwrap_or(false);
+        if !is_plugged {
+            return;
+        }
+        let _ = c3_unary_call(
+            channel.clone(),
+            token,
+            vin,
+            "/chronos.services.v1.ParkingClimateTimerService/SetTimerSettings",
+            encode_timer_settings_request(vin, temp_c),
+        )
+        .await;
+        let existing_tid = managed_precond_timer_id().lock().ok().and_then(|g| g.clone());
+        let tid = existing_tid.clone().unwrap_or_else(generate_uuid_v4);
+        let idx = pick_timer_index(channel.clone(), token, vin, existing_tid.as_deref()).await;
+        let target_ts = now_secs() + 45 * 60;
+        if let Ok(resp_bytes) = c3_unary_call(
+            channel,
+            token,
+            vin,
+            "/chronos.services.v1.ParkingClimateTimerService/SetTimers",
+            encode_set_timers_request(vin, Some(target_ts), Some(&tid), idx),
+        )
+        .await
+        {
+            let parsed = parse_chronos_status_response(&resp_bytes);
+            if parsed.ok {
+                if let Ok(mut g) = managed_precond_timer_id().lock() {
+                    *g = Some(tid.clone());
+                }
+                let gen = departure_generation().fetch_add(1, Ordering::SeqCst) + 1;
+                departure_timer_active_flag().store(true, Ordering::SeqCst);
+                if let Ok(mut guard) = battery_precond_state().lock() {
+                    *guard = true;
+                }
+                if let Ok(mut guard) = status_cache().lock() {
+                    if let Some(cached) = guard.as_mut() {
+                        cached.status.battery_preconditioning = true;
+                    }
+                }
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(46 * 60)).await;
+                    if departure_generation().load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    if departure_timer_active_flag().swap(false, Ordering::SeqCst) {
+                        if let Ok((tok, v)) = resolve_token_and_vin().await {
+                            if let Ok(ch) = connect_c3_channel(&tok).await {
+                                let _ = c3_unary_call(
+                                    ch,
+                                    &tok,
+                                    &v,
+                                    "/chronos.services.v1.ParkingClimateTimerService/DeleteTimer",
+                                    encode_delete_timer_request(&v, &tid),
+                                )
+                                .await;
+                            }
+                        }
+                        if let Ok(mut g) = managed_precond_timer_id().lock() {
+                            *g = None;
+                        }
+                        if let Ok(mut guard) = battery_precond_state().lock() {
+                            *guard = false;
+                        }
+                    }
+                });
+            }
+        }
+    } else {
+        // If an immediate departure was running, clear it when climate stops
+        if load_active_departure()
+            .as_ref()
+            .map(|d| d.mode == "immediate")
+            .unwrap_or(false)
+        {
+            save_active_departure(None);
+        }
+        // Only clear Chronos timer if it wasn't an explicit scheduled departure timer
+        let has_explicit_timer = load_active_departure()
+            .as_ref()
+            .map(|d| d.mode == "timer")
+            .unwrap_or(false);
+        if !has_explicit_timer && departure_timer_active_flag().swap(false, Ordering::SeqCst) {
+            let tid_opt = managed_precond_timer_id().lock().ok().and_then(|mut g| g.take());
+            if let Some(tid) = tid_opt {
+                let _ = chronos_delete_timer(channel, token, vin, &tid).await;
+            }
+            if let Ok(mut guard) = battery_precond_state().lock() {
+                *guard = false;
+            }
+            if let Ok(mut guard) = status_cache().lock() {
+                if let Some(cached) = guard.as_mut() {
+                    cached.status.battery_preconditioning = false;
+                }
+            }
+        }
+    }
+}
+
+pub async fn set_departure(
+    target_unix: Option<u64>,
+    target_temp_c: Option<f32>,
+    destination: Option<String>,
+) -> Result<InvocationResult, String> {
+    use std::sync::atomic::Ordering;
+    let _guard = CmdFlightGuard::acquire()?;
+    let (token, vin) = resolve_token_and_vin().await?;
+    let channel = connect_c3_channel(&token).await?;
+
+    let Some(raw_ts) = target_unix else {
+        // Cancel active departure (timer and/or immediate preheat)
+        departure_generation().fetch_add(1, Ordering::SeqCst);
+        let prev = load_active_departure();
+        let was_immediate = prev.as_ref().map(|d| d.mode == "immediate").unwrap_or(false);
+
+        if was_immediate {
+            let _ = c3_unary_call(
+                channel.clone(),
+                &token,
+                &vin,
+                "/invocation.InvocationService/ClimatizationStop",
+                encode_invocation_wrapper(&vin),
+            )
+            .await;
+            if let Ok(mut guard) = status_cache().lock() {
+                if let Some(cached) = guard.as_mut() {
+                    cached.status.climate = Some(PolestarClimateStatus {
+                        running_status: "off".into(),
+                        runtime_left_min: None,
+                        current_temp_c: cached.status.climate.as_ref().and_then(|c| c.current_temp_c),
+                        target_temp_c: None,
+                    });
+                }
+            }
+        }
+
+        // Delete our tracked timer via DeleteTimer RPC (string timer_id).
+        // Also check GetTimers in case Chronos assigned a server UUID on creation.
+        let mut ids_to_delete: Vec<String> = Vec::new();
+        if let Some(tid) = prev.as_ref().and_then(|d| d.timer_id.clone()).filter(|s| !s.is_empty()) {
+            ids_to_delete.push(tid);
+        }
+        if let Some(tid) = managed_precond_timer_id().lock().ok().and_then(|mut g| g.take()) {
+            if !tid.is_empty() && !ids_to_delete.contains(&tid) {
+                ids_to_delete.push(tid);
+            }
+        }
+        if let Some(ref dep) = prev {
+            if dep.mode == "timer" {
+                if let Ok(bytes) = c3_server_stream_first(
+                    channel.clone(),
+                    &token,
+                    &vin,
+                    "/chronos.services.v1.ParkingClimateTimerService/GetTimers",
+                    encode_get_timers_request(&vin),
+                )
+                .await
+                {
+                    let dump = parse_get_timers_response(&bytes);
+                    let (_, _, _, utc_h, utc_m) = utc_ymd_hm(dep.target_unix);
+                    for t in dump.timers.iter().chain(dump.pending.iter()) {
+                        if t.timer_id.is_empty() || ids_to_delete.contains(&t.timer_id) {
+                            continue;
+                        }
+                        if !t.repeat {
+                            if let (Some(th), Some(tm)) = (t.hour, t.minute) {
+                                let off = t.offset_minutes.unwrap_or(0);
+                                let t_utc_total = ((th as i32) * 60 + (tm as i32) - off).rem_euclid(1440);
+                                let dep_utc_total = (utc_h as i32) * 60 + (utc_m as i32);
+                                if (t_utc_total - dep_utc_total).abs() <= 1 {
+                                    ids_to_delete.push(t.timer_id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut delete_res: Option<InvocationResult> = None;
+        for tid in ids_to_delete {
+            if let Ok(bytes) = chronos_delete_timer(channel.clone(), &token, &vin, &tid).await {
+                delete_res = Some(parse_chronos_status_response(&bytes));
+            }
+        }
+
+        departure_timer_active_flag().store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = battery_precond_state().lock() {
+            *guard = false;
+        }
+        if let Ok(mut guard) = status_cache().lock() {
+            if let Some(cached) = guard.as_mut() {
+                cached.status.battery_preconditioning = false;
+            }
+        }
+        save_active_departure(None);
+
+        return Ok(delete_res.unwrap_or(InvocationResult {
+            ok: true,
+            status: "CANCELLED".into(),
+            message: Some("Departure cleared".into()),
+            id: None,
+        }));
+    };
+
+    let now = now_secs();
+    let ts = raw_ts.clamp(now + 60, now + 24 * 3600);
+    let lead_secs = ts.saturating_sub(now);
+    let temp = target_temp_c.unwrap_or(21.0).clamp(16.0, 28.0);
+    let dest = destination
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let is_plugged = status_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| {
+            c.status.charger_connected == Some(true)
+                || matches!(
+                    c.status.charging_status.to_ascii_lowercase().as_str(),
+                    "charging" | "complete" | "charged" | "scheduled"
+                )
+        }))
+        .unwrap_or(false);
+
+    let prev = load_active_departure();
+    let my_gen = departure_generation().fetch_add(1, Ordering::SeqCst) + 1;
+
+    // Auto-fallback: <= 15m triggers immediate climate preheat; >= 20m sets Chronos departure timer
+    if lead_secs <= 15 * 60 + 30 {
+        let resp_bytes = c3_unary_call(
+            channel.clone(),
+            &token,
+            &vin,
+            "/invocation.InvocationService/ClimatizationStart",
+            encode_climatization_start(&vin, true, temp),
+        )
+        .await?;
+        let res = parse_invocation_response(&resp_bytes);
+        if res.ok {
+            if let Some(old_tid) = prev.as_ref().and_then(|d| d.timer_id.clone()) {
+                if !old_tid.is_empty() {
+                    let _ = chronos_delete_timer(channel, &token, &vin, &old_tid).await;
+                }
+            }
+            departure_timer_active_flag().store(false, Ordering::SeqCst);
+            if let Ok(mut guard) = battery_precond_state().lock() {
+                *guard = false;
+            }
+            let dep = PolestarDepartureState {
+                target_unix: ts,
+                mode: "immediate".into(),
+                target_temp_c: temp,
+                battery_conditioning: false,
+                destination: dest,
+                created_at: now,
+                timer_id: None,
+                timer_index: None,
+            };
+            save_active_departure(Some(dep));
+            if let Ok(mut guard) = status_cache().lock() {
+                if let Some(cached) = guard.as_mut() {
+                    cached.status.battery_preconditioning = false;
+                    cached.status.climate = Some(PolestarClimateStatus {
+                        running_status: "pending".into(),
+                        runtime_left_min: Some(((lead_secs + 59) / 60).max(1) as i32),
+                        current_temp_c: cached.status.climate.as_ref().and_then(|c| c.current_temp_c),
+                        target_temp_c: Some(temp),
+                    });
+                }
+            }
+        }
+        return Ok(res);
+    }
+
+    // Scheduled departure timer (>= 16–20m): configure settings (temp + BP_WHEN_PLUGGED) and upsert our single timer
+    let _ = c3_unary_call(
+        channel.clone(),
+        &token,
+        &vin,
+        "/chronos.services.v1.ParkingClimateTimerService/SetTimerSettings",
+        encode_timer_settings_request(&vin, temp),
+    )
+    .await;
+
+    let existing_tid = prev.as_ref().and_then(|d| d.timer_id.clone()).filter(|s| !s.is_empty());
+    let tid = existing_tid.clone().unwrap_or_else(generate_uuid_v4);
+    let idx = pick_timer_index(channel.clone(), &token, &vin, existing_tid.as_deref()).await;
+
+    let set_bytes = c3_server_stream_until_done(
+        channel.clone(),
+        &token,
+        &vin,
+        "/chronos.services.v1.ParkingClimateTimerService/SetTimers",
+        encode_set_timers_request(&vin, Some(ts), Some(&tid), idx),
+    )
+    .await?;
+    let mut res = parse_chronos_status_response(&set_bytes);
+    if !res.ok {
+        return Ok(res);
+    }
+
+    // Resolve the authoritative timer_id from Chronos (in case server assigned a new UUID on insert)
+    let mut stored_tid = tid.clone();
+    if let Ok(bytes) = c3_server_stream_first(
+        channel,
+        &token,
+        &vin,
+        "/chronos.services.v1.ParkingClimateTimerService/GetTimers",
+        encode_get_timers_request(&vin),
+    )
+    .await
+    {
+        let dump = parse_get_timers_response(&bytes);
+        if let Some(found) = dump
+            .pending
+            .iter()
+            .chain(dump.timers.iter())
+            .find(|t| t.timer_id == tid || (!t.repeat && t.index == idx))
+        {
+            if !found.timer_id.is_empty() {
+                stored_tid = found.timer_id.clone();
+            }
+        }
+    }
+
+    departure_timer_active_flag().store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = battery_precond_state().lock() {
+        *guard = is_plugged;
+    }
+    let dep = PolestarDepartureState {
+        target_unix: ts,
+        mode: "timer".into(),
+        target_temp_c: temp,
+        battery_conditioning: is_plugged,
+        destination: dest,
+        created_at: now,
+        timer_id: Some(stored_tid.clone()),
+        timer_index: Some(idx),
+    };
+    save_active_departure(Some(dep.clone()));
+    if let Ok(mut guard) = status_cache().lock() {
+        if let Some(cached) = guard.as_mut() {
+            cached.status.battery_preconditioning = is_plugged;
+        }
+    }
+
+    let cleanup_delay = lead_secs.saturating_add(600);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(cleanup_delay)).await;
+        if departure_generation().load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+        if departure_timer_active_flag().swap(false, Ordering::SeqCst) {
+            evict_departure_timer(&dep).await;
+        }
+    });
+
+    if res.message.is_none() {
+        res.message = Some(if is_plugged {
+            "Cabin + battery departure timer set".into()
+        } else {
+            "Cabin departure timer set (plug in for battery conditioning)".into()
+        });
+    }
+    Ok(res)
+}
+
+/// Resolves the fresh Chronos `timer_id` via `GetTimers` (since Chronos regenerates UUIDs on sync)
+/// and deletes the expired departure timer, then clears local departure state.
+async fn evict_departure_timer(dep: &PolestarDepartureState) {
+    if let Ok((tok, v)) = resolve_token_and_vin().await {
+        if let Ok(ch) = connect_c3_channel(&tok).await {
+            let mut target_id: Option<String> = None;
+            if let Ok(bytes) = c3_server_stream_first(
+                ch.clone(),
+                &tok,
+                &v,
+                "/chronos.services.v1.ParkingClimateTimerService/GetTimers",
+                encode_get_timers_request(&v),
+            )
+            .await
+            {
+                let dump = parse_get_timers_response(&bytes);
+                let (_, _, _, utc_h, utc_m) = utc_ymd_hm(dep.target_unix);
+                target_id = dump
+                    .pending
+                    .into_iter()
+                    .chain(dump.timers.into_iter())
+                    .find(|t| {
+                        (!t.timer_id.is_empty() && dep.timer_id.as_deref() == Some(t.timer_id.as_str()))
+                            || (!t.repeat && dep.timer_index == Some(t.index))
+                            || (!t.repeat && t.hour == Some(utc_h) && t.minute == Some(utc_m))
+                    })
+                    .map(|t| t.timer_id);
+            }
+            if let Some(tid) = target_id.or_else(|| dep.timer_id.clone()).filter(|s| !s.is_empty()) {
+                let _ = chronos_delete_timer(ch, &tok, &v, &tid).await;
+            }
+        }
+    }
+    if let Ok(mut guard) = battery_precond_state().lock() {
+        *guard = false;
+    }
+    if let Ok(mut guard) = status_cache().lock() {
+        if let Some(cached) = guard.as_mut() {
+            cached.status.battery_preconditioning = false;
+        }
+    }
+    save_active_departure(None);
+}
+
+/// Sweeps any expired `polestar_departure.json` on disk (e.g. after a server restart)
+/// and deletes its Chronos timer if it hasn't been evicted yet.
+pub async fn sweep_expired_departure() {
+    let raw = match std::fs::read_to_string(departure_path()) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let Ok(dep) = serde_json::from_str::<PolestarDepartureState>(&raw) else {
+        let _ = std::fs::remove_file(departure_path());
+        return;
+    };
+    let now = now_secs();
+    if now <= dep.target_unix.saturating_add(600) {
+        return;
+    }
+    if dep.mode == "timer" {
+        evict_departure_timer(&dep).await;
+    } else {
+        save_active_departure(None);
+    }
 }
 
 pub async fn set_climate(start: bool, target_temp_c: Option<f32>) -> Result<InvocationResult, String> {
+    let _guard = CmdFlightGuard::acquire()?;
     let (token, vin) = resolve_token_and_vin().await?;
     let channel = connect_c3_channel(&token).await?;
     let (path, payload) = if start {
@@ -1608,17 +2762,51 @@ pub async fn set_climate(start: bool, target_temp_c: Option<f32>) -> Result<Invo
             encode_invocation_wrapper(&vin),
         )
     };
-    let resp_bytes = c3_unary_call(channel, &token, &vin, path, payload).await?;
-    let res = parse_invocation_response(&resp_bytes);
+    let resp_bytes = c3_unary_call(channel.clone(), &token, &vin, path, payload).await?;
+    let mut res = parse_invocation_response(&resp_bytes);
     if res.ok {
+        let temp = target_temp_c.unwrap_or(21.0).clamp(16.0, 28.0);
+        sync_departure_battery_precond(channel, &token, &vin, start, temp).await;
+        let mut confirmed: Option<PolestarClimateStatus> = None;
+        if res.status != "SUCCESS" {
+            if let Ok(Ok(Some(read_tok))) = tokio::task::spawn_blocking(ensure_valid_token).await {
+                if let Ok(read_ch) = connect_c3_channel(&read_tok.access_token).await {
+                    for _ in 0..4 {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        if let Ok(bytes) = c3_unary_call(
+                            read_ch.clone(),
+                            &read_tok.access_token,
+                            &vin,
+                            "/services.vehiclestates.parkingclimatization.ParkingClimatizationService/GetLatestParkingClimatization",
+                            encode_get_state_proto(&vin),
+                        )
+                        .await
+                        {
+                            if let Some(cli) = parse_climate_response(&bytes) {
+                                let matches = if start {
+                                    cli.running_status == "on" || cli.running_status == "pending"
+                                } else {
+                                    cli.running_status == "off"
+                                };
+                                confirmed = Some(cli);
+                                if matches {
+                                    res.status = "ACKNOWLEDGED".into();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Ok(mut guard) = status_cache().lock() {
             if let Some(cached) = guard.as_mut() {
-                cached.status.climate = Some(PolestarClimateStatus {
-                    running_status: if start { "on".into() } else { "off".into() },
+                cached.status.climate = Some(confirmed.unwrap_or_else(|| PolestarClimateStatus {
+                    running_status: if start { "pending".into() } else { "off".into() },
                     runtime_left_min: if start { Some(15) } else { None },
                     current_temp_c: cached.status.climate.as_ref().and_then(|c| c.current_temp_c),
                     target_temp_c: if start { Some(target_temp_c.unwrap_or(21.0)) } else { None },
-                });
+                }));
             }
         }
     }
@@ -1626,6 +2814,7 @@ pub async fn set_climate(start: bool, target_temp_c: Option<f32>) -> Result<Invo
 }
 
 pub async fn set_battery_preconditioning(start: bool) -> Result<InvocationResult, String> {
+    let _guard = CmdFlightGuard::acquire()?;
     let (token, vin) = resolve_token_and_vin().await?;
     let channel = connect_c3_channel(&token).await?;
     let path = if start {

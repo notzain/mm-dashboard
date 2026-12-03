@@ -74,24 +74,12 @@ pub fn build_tool_declarations(enabled: Option<&[String]>) -> Value {
         }));
         decls.push(json!({
             "name": "polestar_preheat",
-            "description": "Start or stop Polestar 2 cabin climate preheating (and by default also battery preconditioning).",
+            "description": "Start or stop Polestar 2 cabin climate preheating.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "action": { "type": "STRING", "enum": ["start", "stop"], "description": "Whether to start or stop preheating." },
-                    "target_temp_c": { "type": "NUMBER", "description": "Optional target cabin temperature in Celsius (16 to 28, default 21)." },
-                    "include_battery": { "type": "BOOLEAN", "description": "Whether to also start/stop HV battery preconditioning (defaults to true)." }
-                },
-                "required": ["action"]
-            }
-        }));
-        decls.push(json!({
-            "name": "polestar_battery_preconditioning",
-            "description": "Start or stop Polestar 2 HV battery preconditioning independently.",
-            "parameters": {
-                "type": "OBJECT",
-                "properties": {
-                    "action": { "type": "STRING", "enum": ["start", "stop"], "description": "Whether to start or stop battery preconditioning." }
+                    "target_temp_c": { "type": "NUMBER", "description": "Optional target cabin temperature in Celsius (16 to 28, default 21)." }
                 },
                 "required": ["action"]
             }

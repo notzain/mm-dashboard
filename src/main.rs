@@ -288,6 +288,8 @@ struct CommuteRouteQuery {
     from_lon: f64,
     to_lat: f64,
     to_lon: f64,
+    #[serde(default)]
+    depart_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -322,6 +324,7 @@ async fn api_commute_route(
     Query(q): Query<CommuteRouteQuery>,
 ) -> Json<services::commute::CommuteRoute> {
     let tt_key = extract_tomtom_key(&headers);
+    let depart_at = q.depart_at;
     let route = tokio::task::spawn_blocking(move || {
         services::commute::fetch_route(
             q.from_lat,
@@ -329,6 +332,7 @@ async fn api_commute_route(
             q.to_lat,
             q.to_lon,
             tt_key.as_deref(),
+            depart_at.as_deref(),
         )
     })
     .await
@@ -598,6 +602,91 @@ async fn api_polestar_climate(Json(body): Json<PolestarClimateBody>) -> Json<ser
 #[derive(Deserialize)]
 struct PolestarBatteryPrecondBody {
     action: String,
+}
+
+#[derive(Deserialize)]
+struct PolestarDepartureBody {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    minutes: Option<u64>,
+    #[serde(default)]
+    target_unix: Option<u64>,
+    #[serde(default)]
+    target_temp_c: Option<f32>,
+    #[serde(default)]
+    destination: Option<String>,
+}
+
+async fn api_polestar_timers() -> Json<serde_json::Value> {
+    match services::polestar::get_timers().await {
+        Ok(dump) => Json(serde_json::json!({ "ok": true, "data": dump })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+#[derive(Deserialize)]
+struct PolestarDeleteTimerBody {
+    timer_id: String,
+}
+
+async fn api_polestar_timer_delete(
+    Json(body): Json<PolestarDeleteTimerBody>,
+) -> Json<serde_json::Value> {
+    match services::polestar::delete_timer(&body.timer_id).await {
+        Ok(res) => Json(serde_json::json!({ "ok": res.ok, "result": res })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_polestar_timers_delete_all() -> Json<serde_json::Value> {
+    match services::polestar::delete_all_timers().await {
+        Ok(res) => Json(serde_json::json!({ "ok": res.ok, "result": res })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn api_polestar_departure(
+    Json(body): Json<PolestarDepartureBody>,
+) -> Json<serde_json::Value> {
+    let is_cancel = body.action.eq_ignore_ascii_case("cancel")
+        || body.action.eq_ignore_ascii_case("clear")
+        || body.action.eq_ignore_ascii_case("stop");
+
+    let target_ts = if is_cancel {
+        None
+    } else if let Some(ts) = body.target_unix {
+        Some(ts)
+    } else if let Some(mins) = body.minutes {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Some(now.saturating_add(mins.clamp(1, 1440) * 60))
+    } else {
+        None
+    };
+
+    let res = services::polestar::set_departure(target_ts, body.target_temp_c, body.destination).await;
+    let mut status = tokio::task::spawn_blocking(|| services::polestar::get_status(false))
+        .await
+        .unwrap_or_else(|_| services::polestar::get_status(false));
+    services::polestar::enrich_with_location(&mut status).await;
+
+    match res {
+        Ok(r) => Json(serde_json::json!({
+            "ok": r.ok,
+            "result": r,
+            "departure": status.departure,
+            "status": status,
+        })),
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "error": e,
+            "departure": status.departure,
+            "status": status,
+        })),
+    }
 }
 
 async fn api_polestar_battery_preconditioning(
@@ -1302,22 +1391,11 @@ async fn execute_voice_tool(st: &AppState, name: &str, args: &serde_json::Value)
             let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("start");
             let start = !action.eq_ignore_ascii_case("stop") && !action.eq_ignore_ascii_case("off");
             let target_temp = args.get("target_temp_c").and_then(|v| v.as_f64()).map(|v| v as f32);
-            let include_battery = args.get("include_battery").and_then(|v| v.as_bool()).unwrap_or(true);
-            let climate_res = services::polestar::set_climate(start, target_temp).await;
-            let battery_res = if include_battery {
-                Some(services::polestar::set_battery_preconditioning(start).await)
-            } else {
-                None
-            };
-            match climate_res {
+            match services::polestar::set_climate(start, target_temp).await {
                 Ok(c) => serde_json::json!({
                     "ok": c.ok,
                     "action": if start { "start" } else { "stop" },
                     "climate": c,
-                    "battery_preconditioning": battery_res.map(|r| match r {
-                        Ok(b) => serde_json::to_value(b).unwrap_or_default(),
-                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
-                    }),
                 }),
                 Err(e) => serde_json::json!({ "ok": false, "error": e }),
             }
@@ -2377,6 +2455,10 @@ async fn main() {
         .route("/api/polestar/disconnect", post(api_polestar_disconnect))
         .route("/api/polestar/climate", post(api_polestar_climate))
         .route("/api/polestar/battery-preconditioning", post(api_polestar_battery_preconditioning))
+        .route("/api/polestar/departure", post(api_polestar_departure))
+        .route("/api/polestar/timers", get(api_polestar_timers))
+        .route("/api/polestar/timers/delete", post(api_polestar_timer_delete))
+        .route("/api/polestar/timers/delete-all", post(api_polestar_timers_delete_all))
         .route("/api/polestar/chargers", get(api_polestar_chargers))
         .route("/api/printables/search", get(api_printables_search))
         .route("/api/printables/detail", get(api_printables_detail))
@@ -2428,6 +2510,7 @@ async fn main() {
     tokio::spawn(async {
         loop {
             let _ = tokio::task::spawn_blocking(services::polestar::keep_token_fresh).await;
+            services::polestar::sweep_expired_departure().await;
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
         }
     });

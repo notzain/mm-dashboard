@@ -35,6 +35,15 @@ export interface WeatherData {
   [key: string]: any;
 }
 
+export interface PolestarDepartureState {
+  target_unix: number;
+  mode: string;
+  target_temp_c: number;
+  battery_conditioning: boolean;
+  destination?: string | null;
+  created_at: number;
+}
+
 export interface PolestarStatus {
   configured?: boolean;
   connected?: boolean;
@@ -57,6 +66,10 @@ export interface PolestarStatus {
   latitude?: number | null;
   longitude?: number | null;
   location_address?: string | null;
+  exterior?: any;
+  climate?: any;
+  battery_preconditioning?: boolean;
+  departure?: PolestarDepartureState | null;
   error?: string | null;
   updated_at?: number | null;
 }

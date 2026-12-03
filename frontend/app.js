@@ -477,10 +477,12 @@ let lastBambuOnlineState = null;
 function showDashboardToast({ kind, title, message, autoDismissMs = 0 }) {
   const container = document.getElementById("toast-container");
   if (!container) return;
+  const cls = kind === "err" ? "err" : kind === "warn" ? "warn" : "ok";
+  const icon = kind === "err" ? "!" : kind === "warn" ? "⏱" : "✓";
   const el = document.createElement("div");
-  el.className = `dashboard-toast ${kind === "err" ? "err" : "ok"}`;
+  el.className = `dashboard-toast ${cls}`;
   el.innerHTML = `
-    <div class="dashboard-toast-icon">${kind === "err" ? "!" : "✓"}</div>
+    <div class="dashboard-toast-icon">${icon}</div>
     <div class="dashboard-toast-body">
       <div class="dashboard-toast-title">${escapeHtml(title)}</div>
       <div class="dashboard-toast-desc">${escapeHtml(message)}</div>
@@ -490,6 +492,80 @@ function showDashboardToast({ kind, title, message, autoDismissMs = 0 }) {
   container.appendChild(el);
   if (autoDismissMs > 0) {
     setTimeout(() => { if (el.parentElement) el.remove(); }, autoDismissMs);
+  }
+}
+
+const apiCallLog = [];
+let polestarClimateRetryLabel = "";
+let commuteDepartRetryLabel = "";
+
+function renderSettingsApiLog() {
+  const el = document.getElementById("settings-api-log");
+  if (!el) return;
+  if (!apiCallLog.length) {
+    el.innerHTML = `<div class="muted" style="font-size:12px">No API calls recorded yet.</div>`;
+    return;
+  }
+  el.innerHTML = apiCallLog.map((r) => `
+    <div class="settings-api-row">
+      <div style="min-width:0">
+        <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.label)}</div>
+        <div class="settings-api-detail ${r.state}">${escapeHtml(r.detail)}</div>
+      </div>
+      <span class="muted" style="font-size:11px;flex-shrink:0">${escapeHtml(r.time)}</span>
+    </div>
+  `).join("");
+}
+
+function clearApiCallLog() {
+  apiCallLog.length = 0;
+  renderSettingsApiLog();
+}
+
+function recordApiCall(state, label, detail) {
+  const now = new Date();
+  const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+  apiCallLog.unshift({ state, label, detail, time });
+  if (apiCallLog.length > 25) apiCallLog.length = 25;
+  if (state === "ok") console.info(`[API OK] ${label} — ${detail}`);
+  else if (state === "warn") console.warn(`[API TIMEOUT] ${label} — ${detail}`);
+  else console.error(`[API ERR] ${label} — ${detail}`);
+  renderSettingsApiLog();
+}
+
+async function apiFetchJson(url, options = {}, { label = "", timeoutMs = 20000 } = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const tag = label || `${method} ${url}`;
+  const t0 = performance.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: ctrl.signal });
+    const ms = Math.round(performance.now() - t0);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = data?.error || `HTTP ${res.status}`;
+      const timedOut = /timed?\s*out/i.test(msg);
+      recordApiCall(timedOut ? "warn" : "err", tag, `${msg} · ${ms}ms`);
+      return { ok: false, timedOut, status: res.status, data, error: msg, ms };
+    }
+    if (data && data.ok === false) {
+      const msg = data.error || data.result?.message || data.result?.status || data.climate?.message || data.climate?.status || "Request failed";
+      const timedOut = /timed?\s*out/i.test(msg);
+      recordApiCall(timedOut ? "warn" : "err", tag, `${msg} · ${ms}ms`);
+      return { ok: false, timedOut, status: res.status, data, error: msg, ms };
+    }
+    const grpcSt = data?.result?.status || data?.climate?.status || "OK";
+    recordApiCall("ok", tag, `${grpcSt} · ${ms}ms`);
+    return { ok: true, timedOut: false, status: res.status, data, error: null, ms };
+  } catch (err) {
+    const ms = Math.round(performance.now() - t0);
+    const timedOut = err && err.name === "AbortError";
+    const msg = timedOut ? `Timed out (${Math.round(timeoutMs / 1000)}s)` : (err?.message || "Network error");
+    recordApiCall(timedOut ? "warn" : "err", tag, `${msg} · ${ms}ms`);
+    return { ok: false, timedOut, status: 0, data: null, error: msg, ms };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -618,18 +694,24 @@ function applyPolestarStatus(next) {
     next.battery_pct,
     next.range_km,
     next.charging_status,
+    next.charger_connected,
     next.charging_power_kw,
     next.time_to_full_min,
     next.odometer_km,
     next.latitude,
     next.longitude,
     next.location_address,
+    next.battery_preconditioning,
+    next.climate?.running_status,
+    next.departure?.target_unix,
+    next.departure?.mode,
   ]);
   if (sig !== lastPolestarSig) {
     const prevCoords = lastPolestarCoords;
     lastPolestarSig = sig;
     lastPolestarCoords = next.latitude != null && next.longitude != null ? `${next.latitude},${next.longitude}` : "";
     refreshWidgetsOfType("polestar");
+    refreshWidgetsOfType("commute");
     evaluatePolestarMorph(next);
     if (lastPolestarCoords !== prevCoords && !getCustomCommuteOrigin()) {
       loadCommute();
@@ -727,7 +809,12 @@ async function loadCommute(forceRefresh = false) {
   const origin = getCommuteOrigin();
   const fromLat = origin.lat;
   const fromLon = origin.lon;
-  const originKey = `${Number(fromLat).toFixed(5)},${Number(fromLon).toFixed(5)}`;
+  const activeDep = getActiveCommuteDeparture();
+  const departAtIso = activeDep && activeDep.target_unix * 1000 > Date.now() + 60000
+    ? new Date(activeDep.target_unix * 1000).toISOString()
+    : "";
+  const departBucket = departAtIso ? String(Math.floor(activeDep.target_unix / 300)) : "now";
+  const originKey = `${Number(fromLat).toFixed(5)},${Number(fromLon).toFixed(5)}|${departBucket}`;
 
   const existing = Array.isArray(liveData.commute) ? liveData.commute : [];
   const cachedByCoord = new Map();
@@ -759,8 +846,9 @@ async function loadCommute(forceRefresh = false) {
         return { ...d, _originKey: originKey, route: cachedRoute };
       }
       try {
+        const depQuery = departAtIso ? `&depart_at=${encodeURIComponent(departAtIso)}` : "";
         const res = await fetch(
-          `/api/commute/route?from_lat=${encodeURIComponent(fromLat)}&from_lon=${encodeURIComponent(fromLon)}&to_lat=${encodeURIComponent(d.lat)}&to_lon=${encodeURIComponent(d.lon)}`,
+          `/api/commute/route?from_lat=${encodeURIComponent(fromLat)}&from_lon=${encodeURIComponent(fromLon)}&to_lat=${encodeURIComponent(d.lat)}&to_lon=${encodeURIComponent(d.lon)}${depQuery}`,
           { headers: tomtomHeaders() }
         );
         const route = await res.json();
@@ -1085,13 +1173,22 @@ function toggleTomTomKeyReveal() {
 }
 
 async function saveTomTomKey() {
+  if (commuteKeyProbeState === "pending") return;
   const input = getInput("commute-tomtom-key");
+  const saveBtn = getBtn("commute-tomtom-save");
+  const clearBtn = getBtn("commute-tomtom-clear");
   const next = (input ? input.value : "").trim();
   if (!next) {
     clearTomTomKey();
     return;
   }
   commuteKeyProbeState = "pending";
+  if (input) input.disabled = true;
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.innerHTML = `<span class="commute-spinner" aria-hidden="true"></span>`;
+  }
+  if (clearBtn) clearBtn.disabled = true;
   renderCommuteProbe();
   try {
     const res = await fetch("/api/commute/probe", { headers: { "X-TomTom-Key": next } });
@@ -1108,6 +1205,13 @@ async function saveTomTomKey() {
   } catch {
     commuteKeyProbeState = "fail";
     renderCommuteProbe();
+  } finally {
+    if (input) input.disabled = false;
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save";
+    }
+    if (clearBtn) clearBtn.disabled = false;
   }
 }
 
@@ -1121,20 +1225,706 @@ function clearTomTomKey() {
 }
 
 async function refreshCommuteWidget(btn) {
-  if (btn) btn.classList.add("spinning");
+  if (btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add("spinning");
+  }
   try {
     await loadCommute(true);
   } finally {
-    if (btn) btn.classList.remove("spinning");
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("spinning");
+    }
   }
 }
 
-function openCommuteModal() {
+// --- Commute Departure ("Leave In" & Polestar Preheating) ---
+const COMMUTE_SLIDER_STOPS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 75, 90, 105, 120, 150, 180];
+const COMMUTE_SLIDER_MAJOR = new Set([5, 15, 30, 45, 60, 90, 120, 180]);
+const COMMUTE_ZONE_SPLIT_PCT = (2.5 / (COMMUTE_SLIDER_STOPS.length - 1)) * 100;
+
+let commuteDepartPickerMin = 30;
+let commuteDepartCustomOpen = false;
+let commuteDepartSelectedIdx = 0;
+let commuteDepartBusy = false;
+/** @type {"" | "set" | "cancel"} */
+let commuteDepartPendingAction = "";
+let commuteDepartPendingLabel = "";
+/** @type {number | null} */
+let commuteQuickPopWidgetId = null;
+let commuteSliderDragging = false;
+/** @type {HTMLElement | null} */
+let commuteSliderTrackEl = null;
+
+function isPolestarCommandBusy() {
+  return Boolean(polestarActionBusy || commuteDepartBusy);
+}
+
+function isPolestarConnected() {
+  return Boolean(liveData.polestar && liveData.polestar.connected);
+}
+
+function isPolestarPluggedIn() {
+  const ps = liveData.polestar;
+  if (!ps || !ps.connected) return false;
+  if (ps.charger_connected === true) return true;
+  const st = String(ps.charging_status || "").toLowerCase();
+  return st === "charging" || st === "complete" || st === "charged" || st === "scheduled";
+}
+
+function getLocalCommuteDeparture() {
+  try {
+    const raw = localStorage.getItem("mm_commute_departure");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.target_unix) return null;
+    if (Date.now() / 1000 > parsed.target_unix + 600) {
+      localStorage.removeItem("mm_commute_departure");
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalCommuteDeparture(dep) {
+  try {
+    if (dep) localStorage.setItem("mm_commute_departure", JSON.stringify(dep));
+    else localStorage.removeItem("mm_commute_departure");
+  } catch {}
+}
+
+function getActiveCommuteDeparture() {
+  if (isPolestarConnected()) {
+    const dep = liveData.polestar?.departure || null;
+    if (dep && dep.target_unix && Date.now() / 1000 <= dep.target_unix + 600) {
+      return dep;
+    }
+    return null;
+  }
+  return getLocalCommuteDeparture();
+}
+
+function getRemainingDepartureMin(dep) {
+  if (!dep || !dep.target_unix) return 0;
+  return Math.max(0, Math.ceil((dep.target_unix * 1000 - Date.now()) / 60000));
+}
+
+function fmtCommuteDuration(mins) {
+  const m = Math.max(0, Math.round(mins));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+function fmtCommuteTickLabel(mins) {
+  if (mins < 60) return `${mins}m`;
+  if (mins === 90) return "1.5h";
+  return `${mins / 60}h`;
+}
+
+function fmtClockFromDate(d) {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function fmtClockFromOffset(offsetMin) {
+  return fmtClockFromDate(new Date(Date.now() + offsetMin * 60000));
+}
+
+function isTomorrowOffset(offsetMin) {
+  const now = new Date();
+  const target = new Date(now.getTime() + offsetMin * 60000);
+  return target.getDate() !== now.getDate() || target.getMonth() !== now.getMonth() || target.getFullYear() !== now.getFullYear();
+}
+
+function fmtDepartLabelFromOffset(offsetMin) {
+  const clk = fmtClockFromOffset(offsetMin);
+  return isTomorrowOffset(offsetMin) ? `Tomorrow ${clk}` : clk;
+}
+
+function fmtDepartLabelFromUnix(unixSec) {
+  const target = new Date(unixSec * 1000);
+  const now = new Date();
+  const clk = fmtClockFromDate(target);
+  const isTmrw = target.getDate() !== now.getDate() || target.getMonth() !== now.getMonth() || target.getFullYear() !== now.getFullYear();
+  return isTmrw ? `Tomorrow ${clk}` : clk;
+}
+
+function formatCommuteArrivalTime(durationMin, departUnix) {
+  if (!durationMin || durationMin <= 0) return "";
+  const baseMs = departUnix && departUnix * 1000 > Date.now() ? departUnix * 1000 : Date.now();
+  return fmtClockFromDate(new Date(baseMs + Number(durationMin) * 60000));
+}
+
+function commuteSliderPctForMin(mins) {
+  if (mins <= COMMUTE_SLIDER_STOPS[0]) return 0;
+  const last = COMMUTE_SLIDER_STOPS.length - 1;
+  if (mins >= COMMUTE_SLIDER_STOPS[last]) return 100;
+  for (let i = 0; i < last; i++) {
+    const a = COMMUTE_SLIDER_STOPS[i];
+    const b = COMMUTE_SLIDER_STOPS[i + 1];
+    if (mins >= a && mins <= b) {
+      return ((i + (mins - a) / (b - a)) / last) * 100;
+    }
+  }
+  return 100;
+}
+
+function getCommuteConditioningInfo(mins, activeDep = null) {
+  if (!isPolestarConnected()) {
+    return { kind: "nocar", badge: "No Polestar linked", short: "ETA only", mode: "none", color: "var(--accent)" };
+  }
+  const temp = activeDep?.target_temp_c ?? polestarClimateTemp;
+  if (activeDep ? activeDep.mode === "immediate" : mins <= 15) {
+    return {
+      kind: "now",
+      badge: `Immediate preheat · ${Number(temp).toFixed(1)}°C`,
+      short: `Preheating ${Math.round(Number(temp))}°C`,
+      mode: "immediate",
+      color: "#fb923c",
+    };
+  }
+  const plugged = activeDep ? Boolean(activeDep.battery_conditioning) : isPolestarPluggedIn();
+  if (plugged) {
+    return {
+      kind: "bat",
+      badge: `Cabin + Battery · ${Number(temp).toFixed(1)}°C`,
+      short: "Cabin + Battery",
+      mode: "timer",
+      color: "#34d399",
+    };
+  }
+  return {
+    kind: "cabin",
+    badge: `Cabin timer · ${Number(temp).toFixed(1)}°C (unplugged)`,
+    short: "Cabin timer",
+    mode: "timer",
+    color: "#f59e0b",
+  };
+}
+
+function openCommuteModal(opts = {}) {
+  const activeDep = getActiveCommuteDeparture();
+  if (activeDep) {
+    const rem = getRemainingDepartureMin(activeDep);
+    if (rem >= 5) commuteDepartPickerMin = Math.min(1435, rem);
+  }
+  if (opts && opts.focusCustomTime) {
+    commuteDepartCustomOpen = true;
+  }
+  commuteQuickPopWidgetId = null;
   setCommuteModalTab("routes");
   renderCommuteModal();
   renderCommuteSettings();
   openModal("modal-commute");
+  if (opts && opts.focusCustomTime) {
+    setTimeout(() => {
+      const inp = getInput("commute-custom-time-input");
+      if (inp) inp.focus();
+    }, 60);
+  }
 }
+
+function toggleCommuteQuickPop(widgetId, ev) {
+  if (ev) ev.stopPropagation();
+  if (isPolestarCommandBusy()) return;
+  commuteQuickPopWidgetId = commuteQuickPopWidgetId === widgetId ? null : widgetId;
+  refreshWidgetsOfType("commute");
+}
+
+function openCommuteCustomTimeFromWidget(ev) {
+  if (ev) ev.stopPropagation();
+  if (isPolestarCommandBusy()) return;
+  commuteQuickPopWidgetId = null;
+  refreshWidgetsOfType("commute");
+  openCommuteModal({ focusCustomTime: true });
+}
+
+function selectCommuteRouteForDeparture(idx) {
+  if (isPolestarCommandBusy()) return;
+  commuteDepartSelectedIdx = idx;
+  renderCommuteModal();
+}
+
+function toggleCommuteCustomTime() {
+  if (isPolestarCommandBusy()) return;
+  commuteDepartCustomOpen = !commuteDepartCustomOpen;
+  renderCommuteDepartureCard();
+  if (commuteDepartCustomOpen) {
+    const inp = getInput("commute-custom-time-input");
+    if (inp) inp.focus();
+  }
+}
+
+function adjustCommuteDepartureTemp(delta) {
+  if (isPolestarCommandBusy()) return;
+  adjustPolestarTemp(delta);
+  renderCommuteDepartureCard();
+}
+
+function updateCommuteDepartureInPlace(mins, fromTimeInput = false) {
+  commuteDepartPickerMin = Math.max(5, Math.min(1435, Math.round(mins)));
+  const m = commuteDepartPickerMin;
+  const pct = commuteSliderPctForMin(m);
+  const exactIdx = COMMUTE_SLIDER_STOPS.indexOf(m);
+  const info = getCommuteConditioningInfo(m);
+  const items = liveData.commute.length ? liveData.commute : getCommuteDestinations();
+  const primary = items[commuteDepartSelectedIdx] || items[0] || null;
+  const activeDep = getActiveCommuteDeparture();
+  const activeRem = activeDep ? getRemainingDepartureMin(activeDep) : null;
+
+  const card = document.getElementById("commute-depart-card");
+  if (!card) return;
+
+  const fill = /** @type {HTMLElement | null} */ (card.querySelector("#commute-slider-fill"));
+  const thumb = /** @type {HTMLElement | null} */ (card.querySelector("#commute-slider-thumb"));
+  if (fill) {
+    fill.style.width = `${pct.toFixed(3)}%`;
+    fill.style.background = info.color;
+  }
+  if (thumb) {
+    thumb.style.left = `${pct.toFixed(3)}%`;
+    thumb.style.borderColor = info.color;
+  }
+
+  const durEl = card.querySelector('[data-live="c-dur"]');
+  const clkEl = card.querySelector('[data-live="c-clock"]');
+  const pillEl = card.querySelector('[data-live="c-pill"]');
+  const overEl = /** @type {HTMLElement | null} */ (card.querySelector('[data-live="c-over"]'));
+  const dayEl = /** @type {HTMLElement | null} */ (card.querySelector('[data-live="c-day"]'));
+  const laEl = card.querySelector('[data-live="c-leave-arrive"]');
+  const ctaEl = card.querySelector('[data-live="c-cta"]');
+  const timeInp = getInput("commute-custom-time-input");
+
+  const depLabel = fmtDepartLabelFromOffset(m);
+  if (durEl) durEl.textContent = fmtCommuteDuration(m);
+  if (clkEl) clkEl.textContent = `Leave ${depLabel}`;
+  if (pillEl) {
+    pillEl.className = `commute-mode-pill ${info.kind}`;
+    pillEl.textContent = info.badge;
+  }
+  if (overEl) overEl.style.display = m > 180 ? "inline" : "none";
+  if (dayEl) {
+    const tmrw = isTomorrowOffset(m);
+    dayEl.textContent = tmrw ? "Tomorrow" : "Today";
+    dayEl.style.color = tmrw ? "#f59e0b" : "var(--muted)";
+  }
+  if (laEl) {
+    const r = primary?.route;
+    const arr = r && r.ok ? fmtClockFromOffset(m + r.duration_min) : "";
+    laEl.textContent = arr ? `Leave ${depLabel} → Arrive ${arr}` : `Leave ${depLabel}`;
+  }
+  if (ctaEl) {
+    ctaEl.textContent = commuteDepartBusy
+      ? "Saving..."
+      : commuteDepartRetryLabel
+        ? commuteDepartRetryLabel
+        : activeDep != null
+          ? (activeRem != null && Math.abs(activeRem - m) <= 1 ? "Scheduled" : "Update")
+          : (m <= 15 && isPolestarConnected() ? "Preheat Now" : "Set Departure");
+    ctaEl.classList.toggle("ps-retry", Boolean(!commuteDepartBusy && commuteDepartRetryLabel));
+  }
+  if (timeInp && !fromTimeInput) {
+    timeInp.value = fmtClockFromOffset(m);
+  }
+  const [hhStr, mmStr] = fmtClockFromOffset(m).split(":");
+  const hhEl = document.getElementById("commute-custom-hh");
+  const mmEl = document.getElementById("commute-custom-mm");
+  if (hhEl) hhEl.textContent = hhStr;
+  if (mmEl) mmEl.textContent = mmStr;
+
+  card.querySelectorAll("[data-stop-idx]").forEach((el) => {
+    el.classList.toggle("active", Number(el.getAttribute("data-stop-idx")) === exactIdx);
+  });
+  card.querySelectorAll("[data-tick-idx]").forEach((el) => {
+    el.classList.toggle("active", Number(el.getAttribute("data-tick-idx")) === exactIdx);
+  });
+
+  document.querySelectorAll("[data-commute-arr-idx]").forEach((el) => {
+    const idx = Number(el.getAttribute("data-commute-arr-idx"));
+    const item = items[idx];
+    if (item && item.route && item.route.ok) {
+      el.textContent = `Arrive ${fmtClockFromOffset(m + item.route.duration_min)}`;
+    }
+  });
+}
+
+function setCommuteSliderStop(idx) {
+  if (isPolestarCommandBusy()) return;
+  const val = COMMUTE_SLIDER_STOPS[idx];
+  if (val != null) updateCommuteDepartureInPlace(val, false);
+}
+
+function onCommuteCustomTimeChange(hhmm) {
+  if (isPolestarCommandBusy()) return;
+  if (!hhmm || !hhmm.includes(":")) return;
+  const [hStr, mStr] = hhmm.split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return;
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0);
+  let diffMin = Math.round((target.getTime() - now.getTime()) / 60000);
+  if (diffMin < 5) diffMin += 1440;
+  updateCommuteDepartureInPlace(diffMin, true);
+}
+
+function stepCommuteCustomMinutes(delta) {
+  if (isPolestarCommandBusy()) return;
+  updateCommuteDepartureInPlace(commuteDepartPickerMin + delta, false);
+}
+
+function stepCommuteCustomHour(delta) {
+  if (isPolestarCommandBusy()) return;
+  const [hStr] = fmtClockFromOffset(commuteDepartPickerMin).split(":");
+  const curH = Number(hStr);
+  const nextH = (curH + delta + 24) % 24;
+  let nextOffset = commuteDepartPickerMin + (nextH - curH) * 60;
+  if (nextOffset < 5) nextOffset += 1440;
+  if (nextOffset > 1435) nextOffset -= 1440;
+  updateCommuteDepartureInPlace(nextOffset, false);
+}
+
+function stepCommuteCustomClockMinute(delta) {
+  if (isPolestarCommandBusy()) return;
+  const [, mStr] = fmtClockFromOffset(commuteDepartPickerMin).split(":");
+  const curM = Number(mStr);
+  const nextM = (curM + delta + 60) % 60;
+  let nextOffset = commuteDepartPickerMin + (nextM - curM);
+  if (nextOffset < 5) nextOffset += 1440;
+  if (nextOffset > 1435) nextOffset -= 1440;
+  updateCommuteDepartureInPlace(nextOffset, false);
+}
+
+function commuteSliderIdxFromPointer(e, track) {
+  const rect = track.getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  return Math.round(frac * (COMMUTE_SLIDER_STOPS.length - 1));
+}
+
+function startCommuteSliderDrag(e) {
+  if (isPolestarCommandBusy()) return;
+  const track = /** @type {HTMLElement} */ (e.currentTarget);
+  commuteSliderDragging = true;
+  commuteSliderTrackEl = track;
+  track.classList.add("dragging");
+  try { track.setPointerCapture(e.pointerId); } catch {}
+  const idx = commuteSliderIdxFromPointer(e, track);
+  updateCommuteDepartureInPlace(COMMUTE_SLIDER_STOPS[idx], false);
+}
+
+window.addEventListener("pointermove", (e) => {
+  if (commuteSliderDragging && commuteSliderTrackEl) {
+    const idx = commuteSliderIdxFromPointer(e, commuteSliderTrackEl);
+    updateCommuteDepartureInPlace(COMMUTE_SLIDER_STOPS[idx], false);
+  }
+});
+
+window.addEventListener("pointerup", () => {
+  if (commuteSliderDragging) {
+    commuteSliderDragging = false;
+    if (commuteSliderTrackEl) commuteSliderTrackEl.classList.remove("dragging");
+    commuteSliderTrackEl = null;
+  }
+});
+
+function renderCommuteDepartureCard() {
+  const card = document.getElementById("commute-depart-card");
+  if (!card) return;
+
+  const busy = isPolestarCommandBusy();
+  const disAttr = busy ? "disabled" : "";
+  card.classList.toggle("is-busy", busy);
+  card.setAttribute("aria-busy", busy ? "true" : "false");
+
+  const m = commuteDepartPickerMin;
+  const pct = commuteSliderPctForMin(m);
+  const exactIdx = COMMUTE_SLIDER_STOPS.indexOf(m);
+  const info = getCommuteConditioningInfo(m);
+  const activeDep = getActiveCommuteDeparture();
+  const activeRem = activeDep ? getRemainingDepartureMin(activeDep) : null;
+  const items = liveData.commute.length ? liveData.commute : getCommuteDestinations();
+  if (commuteDepartSelectedIdx >= items.length) commuteDepartSelectedIdx = 0;
+  const primary = items[commuteDepartSelectedIdx] || items[0] || null;
+  const depLabel = fmtDepartLabelFromOffset(m);
+  const arrText = primary && primary.route && primary.route.ok ? fmtClockFromOffset(m + primary.route.duration_min) : "";
+  const delayText = primary && primary.route && primary.route.traffic_delay_min > 0 ? ` (+${primary.route.traffic_delay_min}m traffic)` : "";
+  const subText = primary
+    ? `${primary.name}${primary.route && primary.route.ok ? ` · ${primary.route.duration_min}m${delayText}` : ""}`
+    : (isPolestarConnected() ? "Polestar departure timer" : "Add a destination below");
+  const overSlider = m > 180;
+  const isTmrw = isTomorrowOffset(m);
+  const isSetting = commuteDepartBusy && commuteDepartPendingAction === "set";
+  const isCancelling = commuteDepartBusy && commuteDepartPendingAction === "cancel";
+  const spinnerHtml = `<span class="commute-spinner" aria-hidden="true"></span>`;
+  const ctaHtml = isSetting
+    ? `${spinnerHtml}<span>${escapeHtml(m <= 15 && isPolestarConnected() ? "Preheating…" : "Setting…")}</span>`
+    : (busy && !isCancelling)
+      ? `${spinnerHtml}<span>Waiting…</span>`
+      : commuteDepartRetryLabel
+        ? escapeHtml(commuteDepartRetryLabel)
+        : escapeHtml(
+            activeDep != null
+              ? (activeRem != null && Math.abs(activeRem - m) <= 1 ? "Scheduled" : "Update")
+              : (m <= 15 && isPolestarConnected() ? "Preheat Now" : "Set Departure")
+          );
+  const cancelHtml = isCancelling ? `${spinnerHtml}<span>Cancelling…</span>` : "Cancel";
+
+  const notchesHtml = COMMUTE_SLIDER_STOPS.map((v, i) => {
+    const p = (i / (COMMUTE_SLIDER_STOPS.length - 1)) * 100;
+    const isMajor = COMMUTE_SLIDER_MAJOR.has(v);
+    const isActive = i === exactIdx;
+    return `<span class="commute-step-notch ${isMajor ? "major" : ""} ${isActive ? "active" : ""}" data-stop-idx="${i}" style="left:${p.toFixed(3)}%"></span>`;
+  }).join("");
+
+  const labelsHtml = COMMUTE_SLIDER_STOPS.map((v, i) => {
+    if (!COMMUTE_SLIDER_MAJOR.has(v)) return "";
+    const p = (i / (COMMUTE_SLIDER_STOPS.length - 1)) * 100;
+    const isActive = i === exactIdx;
+    return `<button type="button" class="commute-tick-btn ${isActive ? "active" : ""}" data-tick-idx="${i}" ${disAttr} style="left:${p.toFixed(3)}%" onclick="setCommuteSliderStop(${i})">${fmtCommuteTickLabel(v)}</button>`;
+  }).join("");
+
+  card.innerHTML = `
+    <div class="commute-depart-top">
+      <div class="commute-depart-readout">
+        <span class="commute-depart-dur" data-live="c-dur">${fmtCommuteDuration(m)}</span>
+        <button type="button" class="commute-custom-time-btn ${commuteDepartCustomOpen ? "open" : ""}" ${disAttr} onclick="toggleCommuteCustomTime()" title="Set exact departure time">
+          <span data-live="c-clock">Leave ${escapeHtml(depLabel)}</span>
+          <span class="commute-custom-caret">${commuteDepartCustomOpen ? "▴" : "✎"}</span>
+        </button>
+      </div>
+      <span class="commute-mode-pill ${info.kind}" data-live="c-pill">${escapeHtml(info.badge)}</span>
+    </div>
+
+    <div class="commute-slider-root${busy ? " disabled" : ""}">
+      <div class="commute-zone-labels">
+        <span style="position:absolute;left:0;color:#fb923c">≤15m Preheat</span>
+        <span style="position:absolute;left:${(COMMUTE_ZONE_SPLIT_PCT + 1.5).toFixed(2)}%;color:#34d399">20m+ Departure Timer</span>
+        <span data-live="c-over" style="position:absolute;right:0;color:var(--accent);display:${overSlider ? "inline" : "none"}">&gt;3h custom</span>
+      </div>
+      <div class="commute-track-hit" id="commute-slider-track" onpointerdown="startCommuteSliderDrag(event)">
+        <div class="commute-track-rail">
+          <div class="commute-zone-preheat" style="width:${COMMUTE_ZONE_SPLIT_PCT.toFixed(3)}%"></div>
+          <div class="commute-zone-timer" style="left:${COMMUTE_ZONE_SPLIT_PCT.toFixed(3)}%"></div>
+          <div class="commute-zone-fill" id="commute-slider-fill" style="width:${pct.toFixed(3)}%;background:${info.color}"></div>
+        </div>
+        ${notchesHtml}
+        <div class="commute-slider-thumb" id="commute-slider-thumb" style="left:${pct.toFixed(3)}%;border-color:${info.color}"></div>
+      </div>
+      <div class="commute-labels-row">${labelsHtml}</div>
+    </div>
+
+    ${commuteDepartCustomOpen ? `
+      <div class="commute-custom-time-bar">
+        <div class="commute-custom-time-left">
+          <div class="commute-touch-pickers">
+            <div class="commute-touch-col">
+              <button type="button" class="commute-touch-step" ${disAttr} onclick="stepCommuteCustomHour(1)" aria-label="Increase hour">▲</button>
+              <div id="commute-custom-hh" class="commute-touch-digit">${fmtClockFromOffset(m).split(":")[0]}</div>
+              <button type="button" class="commute-touch-step" ${disAttr} onclick="stepCommuteCustomHour(-1)" aria-label="Decrease hour">▼</button>
+            </div>
+            <div class="commute-touch-colon">:</div>
+            <div class="commute-touch-col">
+              <button type="button" class="commute-touch-step" ${disAttr} onclick="stepCommuteCustomClockMinute(1)" aria-label="Increase minute">▲</button>
+              <div id="commute-custom-mm" class="commute-touch-digit">${fmtClockFromOffset(m).split(":")[1]}</div>
+              <button type="button" class="commute-touch-step" ${disAttr} onclick="stepCommuteCustomClockMinute(-1)" aria-label="Decrease minute">▼</button>
+            </div>
+          </div>
+          <span data-live="c-day" style="font-size:11px;font-weight:700;color:${isTmrw ? "#f59e0b" : "var(--muted)"}">${isTmrw ? "Tomorrow" : "Today"}</span>
+        </div>
+        <div class="commute-custom-time-steps">
+          <button type="button" class="commute-fine-btn" ${disAttr} onclick="stepCommuteCustomMinutes(-15)">−15m</button>
+          <button type="button" class="commute-fine-btn" ${disAttr} onclick="stepCommuteCustomMinutes(15)">+15m</button>
+          <button type="button" class="commute-fine-btn" ${disAttr} onclick="stepCommuteCustomMinutes(-5)">−5m</button>
+          <button type="button" class="commute-fine-btn" ${disAttr} onclick="stepCommuteCustomMinutes(5)">+5m</button>
+        </div>
+      </div>
+    ` : ""}
+
+    <div class="commute-depart-foot">
+      <div class="commute-depart-summary">
+        <div class="commute-depart-la" data-live="c-leave-arrive">${arrText ? `Leave ${escapeHtml(depLabel)} → Arrive ${escapeHtml(arrText)}` : `Leave ${escapeHtml(depLabel)}`}</div>
+        <div class="commute-depart-sub muted">${escapeHtml(subText)}</div>
+      </div>
+      <div class="commute-depart-actions">
+        ${isPolestarConnected() ? `
+          <div class="commute-temp-mini">
+            <button type="button" ${disAttr} onclick="adjustCommuteDepartureTemp(-0.5)" aria-label="Decrease cabin temp">−</button>
+            <span>${polestarClimateTemp.toFixed(1)}°</span>
+            <button type="button" ${disAttr} onclick="adjustCommuteDepartureTemp(0.5)" aria-label="Increase cabin temp">+</button>
+          </div>
+        ` : ""}
+        ${activeDep ? `<button type="button" class="commute-btn-cancel" ${disAttr} onclick="cancelCommuteDeparture()">${cancelHtml}</button>` : ""}
+        <button type="button" class="btn-primary commute-btn-set${!busy && commuteDepartRetryLabel ? " ps-retry" : ""}" data-live="c-cta" ${disAttr} onclick="scheduleCommuteDeparture()">${ctaHtml}</button>
+      </div>
+    </div>
+  `;
+}
+
+async function scheduleCommuteDeparture(minutesOverride = null, ev = null) {
+  if (ev) ev.stopPropagation();
+  if (isPolestarCommandBusy()) return;
+  const mins = Math.max(5, Math.min(1435, Math.round(minutesOverride != null ? minutesOverride : commuteDepartPickerMin)));
+  commuteDepartPickerMin = mins;
+  commuteQuickPopWidgetId = null;
+
+  const targetUnix = Math.floor(Date.now() / 1000) + mins * 60;
+  const items = liveData.commute.length ? liveData.commute : getCommuteDestinations();
+  const primary = items[commuteDepartSelectedIdx] || items[0] || null;
+  const destName = primary?.name || null;
+
+  if (!isPolestarConnected()) {
+    saveLocalCommuteDeparture({
+      target_unix: targetUnix,
+      mode: "local",
+      target_temp_c: polestarClimateTemp,
+      battery_conditioning: false,
+      destination: destName,
+      created_at: Math.floor(Date.now() / 1000),
+    });
+    showDashboardToast({
+      kind: "ok",
+      title: "Commute",
+      message: `Departure set for ${fmtDepartLabelFromUnix(targetUnix)}`,
+      autoDismissMs: 3000,
+    });
+    refreshWidgetsOfType("commute");
+    renderCommuteModal();
+    if (getTomTomKey()) loadCommute(true);
+    return;
+  }
+
+  commuteDepartBusy = true;
+  commuteDepartRetryLabel = "";
+  commuteDepartPendingAction = "set";
+  commuteDepartPendingLabel = mins <= 15
+    ? "Starting preheat…"
+    : `Setting ${fmtDepartLabelFromUnix(targetUnix)}…`;
+  refreshWidgetsOfType("commute");
+  refreshWidgetsOfType("polestar");
+  renderCommuteDepartureCard();
+  renderPolestarModal();
+  try {
+    const res = await apiFetchJson(
+      "/api/polestar/departure",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set",
+          target_unix: targetUnix,
+          target_temp_c: polestarClimateTemp,
+          destination: destName,
+        }),
+      },
+      { label: "POST /api/polestar/departure (set)", timeoutMs: 22000 }
+    );
+    const data = res.data;
+    if (data && data.status) liveData.polestar = data.status;
+    if (res.ok) {
+      commuteDepartRetryLabel = "";
+      const modeLabel = mins <= 15
+        ? `Preheating cabin (${polestarClimateTemp.toFixed(1)}°C)`
+        : (isPolestarPluggedIn()
+            ? `Cabin + battery ready at ${fmtDepartLabelFromUnix(targetUnix)}`
+            : `Cabin timer set for ${fmtDepartLabelFromUnix(targetUnix)} (unplugged)`);
+      showDashboardToast({
+        kind: "ok",
+        title: "Polestar Departure",
+        message: `${modeLabel} · ${res.ms}ms`,
+        autoDismissMs: 4000,
+      });
+      if (getTomTomKey()) loadCommute(true);
+    } else {
+      commuteDepartRetryLabel = res.timedOut ? "Timed out · Retry" : "Failed · Retry";
+      showDashboardToast({
+        kind: res.timedOut ? "warn" : "err",
+        title: "Polestar Departure",
+        message: res.error || "Failed to set departure",
+        autoDismissMs: 5500,
+      });
+    }
+  } finally {
+    commuteDepartBusy = false;
+    commuteDepartPendingAction = "";
+    commuteDepartPendingLabel = "";
+    syncPolestar3DEnvironment();
+    refreshWidgetsOfType("commute");
+    refreshWidgetsOfType("polestar");
+    renderCommuteModal();
+    renderPolestarModal();
+  }
+}
+
+async function cancelCommuteDeparture(ev = null) {
+  if (ev) ev.stopPropagation();
+  if (isPolestarCommandBusy()) return;
+  commuteQuickPopWidgetId = null;
+
+  if (!isPolestarConnected()) {
+    saveLocalCommuteDeparture(null);
+    refreshWidgetsOfType("commute");
+    renderCommuteModal();
+    if (getTomTomKey()) loadCommute(true);
+    return;
+  }
+
+  commuteDepartBusy = true;
+  commuteDepartRetryLabel = "";
+  commuteDepartPendingAction = "cancel";
+  commuteDepartPendingLabel = "Cancelling departure…";
+  refreshWidgetsOfType("commute");
+  refreshWidgetsOfType("polestar");
+  renderCommuteDepartureCard();
+  renderPolestarModal();
+  try {
+    const res = await apiFetchJson(
+      "/api/polestar/departure",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cancel" }),
+      },
+      { label: "POST /api/polestar/departure (cancel)", timeoutMs: 22000 }
+    );
+    const data = res.data;
+    if (data && data.status) liveData.polestar = data.status;
+    saveLocalCommuteDeparture(null);
+    if (res.ok) {
+      showDashboardToast({ kind: "ok", title: "Polestar Departure", message: `Departure cancelled · ${res.ms}ms`, autoDismissMs: 2600 });
+      if (getTomTomKey()) loadCommute(true);
+    } else {
+      showDashboardToast({
+        kind: res.timedOut ? "warn" : "err",
+        title: "Polestar Departure",
+        message: res.error || "Cancel failed",
+        autoDismissMs: 5000,
+      });
+    }
+  } finally {
+    commuteDepartBusy = false;
+    commuteDepartPendingAction = "";
+    commuteDepartPendingLabel = "";
+    syncPolestar3DEnvironment();
+    refreshWidgetsOfType("commute");
+    refreshWidgetsOfType("polestar");
+    renderCommuteModal();
+    renderPolestarModal();
+  }
+}
+
+// Keep active departure countdowns fresh on the Commute & Polestar widgets
+setInterval(() => {
+  const dep = getActiveCommuteDeparture();
+  if (dep) {
+    refreshWidgetsOfType("commute");
+    refreshWidgetsOfType("polestar");
+  }
+}, 15000);
 
 // formatEtaTime imported from ./js/utils.js
 
@@ -1162,6 +1952,9 @@ function renderCommuteModal() {
   if (titleInput && document.activeElement !== titleInput) {
     titleInput.value = localStorage.getItem("mm_commute_title") || "";
   }
+
+  renderCommuteDepartureCard();
+
   if (!listEl) return;
 
   const items = liveData.commute.length ? liveData.commute : getCommuteDestinations();
@@ -1169,32 +1962,35 @@ function renderCommuteModal() {
     listEl.innerHTML = `<div class="muted" style="font-size:12px">No destinations yet. Search above to add Work, Airport, or any address.</div>`;
     return;
   }
+  const previewOffset = commuteDepartPickerMin;
   listEl.innerHTML = items
     .map((d, idx) => {
       const r = d.route;
       const ok = r && r.ok;
-      const eta = ok ? formatEtaTime(r.duration_min) : "";
+      const eta = ok ? fmtClockFromOffset(previewOffset + r.duration_min) : "";
       const delay = ok && r.traffic_delay_min > 0 ? `+${r.traffic_delay_min}m` : "";
       const durText = ok ? `${r.duration_min} min` : "--";
+      const isSelected = idx === commuteDepartSelectedIdx;
       return `
-        <div class="commute-dest-card">
+        <div class="commute-dest-card ${isSelected ? "selected" : ""}" onclick="selectCommuteRouteForDeparture(${idx})">
           <div class="commute-dest-left">
             <input
               class="commute-name-input"
               type="text"
               value="${escapeHtml(d.name)}"
               aria-label="Destination name"
+              onclick="event.stopPropagation()"
               onchange="renameCommuteDestination(${idx}, this.value)"
             />
             <div class="commute-dest-meta">
               <span>${ok ? `${r.distance_km} km` : "Route pending"}</span>
               ${delay ? `<span>·</span><span class="commute-delay-badge">${delay}</span>` : ""}
-              ${eta ? `<span>·</span><span style="color:#34d399;font-weight:600">Arrive ${eta}</span>` : ""}
+              ${eta ? `<span>·</span><span data-commute-arr-idx="${idx}" style="color:#34d399;font-weight:600">Arrive ${eta}</span>` : ""}
             </div>
           </div>
           <div class="commute-dest-right">
             <span class="commute-route-eta" style="font-size:15px">${escapeHtml(durText)}</span>
-            <button class="commute-remove-btn" title="Remove" aria-label="Remove destination" onclick="removeCommuteDestination(${idx})">✕</button>
+            <button class="commute-remove-btn" title="Remove" aria-label="Remove destination" onclick="event.stopPropagation(); removeCommuteDestination(${idx})">✕</button>
           </div>
         </div>
       `;
@@ -3932,7 +4728,14 @@ function populateWidgetContent(tile, w) {
     const openAlertHtml = openLabels.length
       ? `<span class="ps-ext-pill open" title="${escapeHtml(openLabels.join(", "))}">${openLabels.length} Open</span>`
       : "";
+    const dep = connected && ps.departure && Date.now() / 1000 <= ps.departure.target_unix + 600 ? ps.departure : null;
+    const depTimeText = dep ? fmtDepartLabelFromUnix(dep.target_unix) : "";
     const stageBadges = [];
+    if (dep) {
+      stageBadges.push(
+        `<span class="ps-ext-pill ${dep.mode === "immediate" ? "open" : "precond"}">${dep.mode === "immediate" ? `Leave ${escapeHtml(depTimeText)}` : `Ready ${escapeHtml(depTimeText)}`}</span>`
+      );
+    }
     if (isPreheating) stageBadges.push(`<span class="ps-ext-pill open">Heating${cli.target_temp_c ? ` ${Math.round(cli.target_temp_c)}°C` : ""}</span>`);
     if (isBatPre) stageBadges.push(`<span class="ps-ext-pill precond">Battery Precond</span>`);
     if (ext && isOpenPart(ext.rear_left_door)) stageBadges.push(`<span class="ps-ext-pill open">RL Open</span>`);
@@ -3940,12 +4743,21 @@ function populateWidgetContent(tile, w) {
     if (ext && isOpenPart(ext.tailgate)) stageBadges.push(`<span class="ps-ext-pill open">Trunk Open</span>`);
 
     const preheatWaveSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14c-1.5-2 1.5-4 0-6"/><path d="M12 14c-1.5-2 1.5-4 0-6"/><path d="M16 14c-1.5-2 1.5-4 0-6"/><path d="M5 18h14"/></svg>`;
+    const carBusy = isPolestarCommandBusy();
+    const preheatLabel = carBusy
+      ? (commuteDepartBusy && commuteDepartPendingLabel ? commuteDepartPendingLabel : "Waiting…")
+      : (polestarClimateRetryLabel || (isPreheating ? "Heating" : "Preheat"));
+    const preheatIconHtml = carBusy ? `<span class="commute-spinner" aria-hidden="true"></span>` : preheatWaveSvg;
     const preheatBtnHtml = connected
-      ? `<button type="button" class="ps-preheat-pill ${isPreheating ? "active" : ""}" ${polestarActionBusy ? "disabled" : ""} onclick="event.stopPropagation(); togglePolestarPreheat()" title="Preheat cabin${polestarLinkBattery ? " &amp; battery" : ""}">${preheatWaveSvg}<span>${isPreheating ? "Heating" : "Preheat"}</span></button>`
+      ? `<button type="button" class="ps-preheat-pill ${isPreheating ? "active" : ""}${carBusy ? " busy" : ""}${!carBusy && polestarClimateRetryLabel ? " ps-retry" : ""}" ${carBusy ? "disabled aria-busy=\"true\"" : ""} onclick="event.stopPropagation(); togglePolestarPreheat()" title="Preheat cabin">${preheatIconHtml}<span>${escapeHtml(preheatLabel)}</span></button>`
+      : "";
+
+    const batPrePillHtml = isBatPre
+      ? `<span class="ps-ext-pill precond">Battery Precond</span>`
       : "";
 
     tile.innerHTML = `
-      ${header(title, `${lockPillHtml}${openAlertHtml}<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button>${polestarNormalDock}`)}
+      ${header(title, `${batPrePillHtml}${lockPillHtml}${openAlertHtml}<button class="charge-badge ${badgeClass}" style="border:none;cursor:pointer" onclick="event.stopPropagation(); openPolestarModal()">${escapeHtml(badgeText)}</button>${polestarNormalDock}`)}
       <div class="polestar-body">
         <div class="polestar-visual">
           <div class="w-polestar-img polestar-stage">${stageBadges.length ? `<div class="ps-stage-badges">${stageBadges.join("")}</div>` : ""}<canvas class="polestar-3d-canvas" style="width:100%;height:100%;display:block"></canvas><button type="button" class="polestar-3d-reset-btn" title="Reset 3D view" aria-label="Reset 3D view" onclick="event.stopPropagation(); resetPolestarView(this)">↺</button></div>
@@ -4337,9 +5149,24 @@ function populateWidgetContent(tile, w) {
     const primary = routes[0];
     const secondary = routes.slice(1);
     const originName = getCommuteOrigin().name;
+    const activeDep = getActiveCommuteDeparture();
+    const depRemMin = activeDep ? getRemainingDepartureMin(activeDep) : null;
+    const depInfo = activeDep ? getCommuteConditioningInfo(depRemMin || 0, activeDep) : null;
+    const depLabel = activeDep ? fmtDepartLabelFromUnix(activeDep.target_unix) : "";
+    const depUnix = activeDep ? activeDep.target_unix : null;
+
+    const cs = w.cs || 2;
+    const rs = w.rs || 1;
+    const isCompact1x1 = cs === 1 && rs === 1;
+    const isWideStrip = cs >= 3 && rs === 1;
+    const isTall = rs >= 2;
+    const carBusy = isPolestarCommandBusy();
+    const disAttr = carBusy ? "disabled" : "";
+    const isQuickOpen = !carBusy && commuteQuickPopWidgetId === w.id;
+
     const renderRouteItem = (rItem, isPrimary) => {
       const ok = rItem.route && rItem.route.ok;
-      const eta = ok ? formatEtaTime(rItem.route.duration_min) : "";
+      const eta = ok ? formatCommuteArrivalTime(rItem.route.duration_min, depUnix) : "";
       const delay = ok && rItem.route.traffic_delay_min > 0 ? ` · +${rItem.route.traffic_delay_min}m` : "";
       return `
         <div class="commute-item ${isPrimary ? "" : "secondary"}">
@@ -4354,37 +5181,140 @@ function populateWidgetContent(tile, w) {
         </div>
       `;
     };
+
+    const quickPopHtml = isQuickOpen ? `
+      <div class="commute-quick-pop" onclick="event.stopPropagation()">
+        <div class="commute-quick-pop-head">
+          <span>Leave in</span>
+          <button type="button" class="commute-depart-cancel" ${disAttr} onclick="toggleCommuteQuickPop(${w.id}, event)" aria-label="Close quick picker">✕</button>
+        </div>
+        <div class="commute-quick-pop-grid">
+          ${[10, 15, 30, 45, 60].map((m) => `
+            <button type="button" class="commute-preset-chip" ${disAttr} onclick="scheduleCommuteDeparture(${m}, event)">${fmtCommuteDuration(m)}</button>
+          `).join("")}
+          <button type="button" class="commute-preset-chip accent" ${disAttr} onclick="openCommuteCustomTimeFromWidget(event)">Time…</button>
+        </div>
+        <div class="commute-quick-pop-foot muted">
+          <span>${isPolestarConnected() ? (isPolestarPluggedIn() ? "⚡ Plugged · Cabin+Bat" : "Unplugged · Cabin") : "No car linked"}</span>
+          <span>${fmtClockFromOffset(0)}</span>
+        </div>
+      </div>
+    ` : "";
+
+    const busyLabel = commuteDepartPendingLabel || "Updating car…";
+    const compactBusyLabel = commuteDepartPendingAction === "cancel" ? "Cancelling…" : "Setting…";
+    const statusBarHtml = carBusy ? `
+      <div class="commute-depart-active-bar loading${isCompact1x1 ? " compact" : ""}" aria-busy="true" onclick="event.stopPropagation()">
+        <div class="commute-depart-active-main">
+          <span class="commute-spinner" aria-hidden="true"></span>
+          <span class="commute-depart-active-txt">${escapeHtml(isCompact1x1 ? compactBusyLabel : busyLabel)}</span>
+        </div>
+      </div>
+    ` : activeDep ? `
+      <div class="commute-depart-active-bar ${depInfo && depInfo.mode === "immediate" ? "immediate" : ""}${isCompact1x1 ? " compact" : ""}" onclick="event.stopPropagation(); openCommuteModal()">
+        <div class="commute-depart-active-main">
+          <span class="commute-depart-dot"></span>
+          <span class="commute-depart-active-txt">
+            ${isCompact1x1
+              ? `${escapeHtml(fmtClockFromDate(new Date(activeDep.target_unix * 1000)))} · ${fmtCommuteDuration(depRemMin || 0)}`
+              : `Leave ${escapeHtml(depLabel)} (${fmtCommuteDuration(depRemMin || 0)})${depInfo ? ` · <span class="muted" style="font-weight:500">${escapeHtml(depInfo.short)}</span>` : ""}`
+            }
+          </span>
+        </div>
+        <button type="button" class="commute-depart-cancel" ${disAttr} onclick="cancelCommuteDeparture(event)" title="Cancel departure" aria-label="Cancel departure">✕</button>
+      </div>
+    ` : "";
+
+    const inlinePresetsHtml = `
+      <div class="commute-inline-presets" onclick="event.stopPropagation()">
+        <span class="commute-inline-label muted">Leave in</span>
+        <div class="commute-inline-chips">
+          ${[15, 30, 45, 60].map((m) => `
+            <button type="button" class="commute-preset-chip mini" ${disAttr} onclick="scheduleCommuteDeparture(${m}, event)">${fmtCommuteDuration(m)}</button>
+          `).join("")}
+          <button type="button" class="commute-preset-chip mini accent" ${disAttr} onclick="openCommuteCustomTimeFromWidget(event)">Time…</button>
+        </div>
+      </div>
+    `;
+
     const commuteDock = renderWidgetActionDock([
       { kind: "expand", title: "Edit routes", onclick: "openCommuteModal()" },
       { kind: "refresh", title: "Refresh routes", onclick: "refreshCommuteWidget(this)" },
     ]);
+
+    let bodyHtml = "";
+    if (!primary) {
+      bodyHtml = `
+        <div style="margin:auto 0">
+          <div style="font-size:15px;font-weight:600">Add a destination</div>
+          <div class="muted" style="font-size:12px;margin-top:4px">Track drive time from ${escapeHtml(originName)}</div>
+        </div>
+        ${statusBarHtml || `
+          <div class="commute-foot">
+            <span class="commute-foot-origin">From ${escapeHtml(originName)}</span>
+            <button type="button" class="commute-depart-trigger" ${disAttr} onclick="toggleCommuteQuickPop(${w.id}, event)">⏱ Leave in…</button>
+          </div>
+        `}
+      `;
+    } else if (isWideStrip) {
+      const ok = primary.route && primary.route.ok;
+      const eta = ok ? formatCommuteArrivalTime(primary.route.duration_min, depUnix) : "";
+      const delay = ok && primary.route.traffic_delay_min > 0 ? ` · +${primary.route.traffic_delay_min}m` : "";
+      bodyHtml = `
+        <div class="commute-wide-body">
+          <div class="commute-wide-route">
+            <div class="commute-item-left">
+              <span class="commute-p-name">${escapeHtml(primary.name)}</span>
+              <span class="commute-p-dist">${ok ? `${primary.route.distance_km} km${delay}` : "Route pending"}</span>
+            </div>
+            <div class="commute-item-right">
+              <span class="commute-p-eta">${ok ? `${primary.route.duration_min} min` : "--"}</span>
+              ${eta ? `<span class="commute-p-arr">Arrive ${eta}</span>` : ""}
+            </div>
+          </div>
+          <div class="commute-wide-divider"></div>
+          <div class="commute-wide-depart">
+            ${statusBarHtml || inlinePresetsHtml}
+          </div>
+        </div>
+      `;
+    } else if (isTall) {
+      bodyHtml = `
+        <div class="commute-routes">
+          <div class="commute-primary-wrap">
+            ${renderRouteItem(primary, true)}
+          </div>
+          ${secondary.length ? `<div class="commute-secondary-scroll">${secondary.map((s) => renderRouteItem(s, false)).join("")}</div>` : ""}
+        </div>
+        <div class="commute-tall-depart">
+          ${statusBarHtml || inlinePresetsHtml}
+          <div class="commute-foot">
+            <span class="commute-foot-origin">From ${escapeHtml(originName)}</span>
+            <span class="commute-foot-tap" style="flex-shrink:0">${isPolestarConnected() ? (isPolestarPluggedIn() ? "⚡ Plugged" : "Polestar") : "Tap to edit"}</span>
+          </div>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="commute-routes">
+          <div class="commute-primary-wrap">
+            ${renderRouteItem(primary, true)}
+          </div>
+          ${!isCompact1x1 && secondary.length ? `<div class="commute-secondary-scroll">${secondary.map((s) => renderRouteItem(s, false)).join("")}</div>` : ""}
+        </div>
+        ${statusBarHtml || `
+          <div class="commute-foot">
+            <span class="commute-foot-origin">${isCompact1x1 ? escapeHtml(originName) : `From ${escapeHtml(originName)}`}</span>
+            <button type="button" class="commute-depart-trigger${isCompact1x1 ? " compact" : ""}" ${disAttr} onclick="toggleCommuteQuickPop(${w.id}, event)">${isCompact1x1 ? "⏱ Leave" : "⏱ Leave in…"}</button>
+          </div>
+        `}
+      `;
+    }
+
     tile.innerHTML = `
-      ${header("COMMUTE", commuteDock)}
-      ${
-        primary
-          ? `
-            <div class="commute-routes">
-              <div class="commute-primary-wrap">
-                ${renderRouteItem(primary, true)}
-              </div>
-              ${secondary.length ? `<div class="commute-secondary-scroll">${secondary.map((s) => renderRouteItem(s, false)).join("")}</div>` : ""}
-            </div>
-            <div class="commute-foot">
-              <span class="commute-foot-origin">From ${escapeHtml(originName)}</span>
-              <span class="commute-foot-tap" style="flex-shrink:0">Tap to edit</span>
-            </div>
-          `
-          : `
-            <div style="margin:auto 0">
-              <div style="font-size:15px;font-weight:600">Add a destination</div>
-              <div class="muted" style="font-size:12px;margin-top:4px">Track drive time from ${escapeHtml(originName)}</div>
-            </div>
-            <div class="commute-foot">
-              <span></span>
-              <span>Tap to configure</span>
-            </div>
-          `
-      }
+      ${quickPopHtml}
+      ${header(isWideStrip ? `COMMUTE · ${originName.toUpperCase()}` : "COMMUTE", commuteDock)}
+      ${bodyHtml}
     `;
   } else if (w.type === "network") {
     tile.classList.add("clickable");
@@ -5485,6 +6415,7 @@ let polestarLinkBattery = localStorage.getItem("mm_polestar_link_battery") !== "
 let polestarActionBusy = false;
 
 function adjustPolestarTemp(delta) {
+  if (isPolestarCommandBusy()) return;
   polestarClimateTemp = Math.min(28, Math.max(16, Math.round((polestarClimateTemp + delta) * 2) / 2));
   const el = document.getElementById("ps-modal-temp-val");
   if (el) el.textContent = `${polestarClimateTemp.toFixed(1)}°C`;
@@ -5497,54 +6428,82 @@ function togglePolestarBatteryLink(checked) {
 }
 
 async function sendPolestarClimate(start, includeBattery) {
-  if (polestarActionBusy) return;
+  if (isPolestarCommandBusy()) return;
   polestarActionBusy = true;
-  renderAllWidgets();
+  polestarClimateRetryLabel = "";
+  refreshWidgetsOfType("polestar");
+  refreshWidgetsOfType("commute");
   renderPolestarModal();
+  renderCommuteDepartureCard();
   try {
-    const res = await fetch("/api/polestar/climate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: start ? "start" : "stop",
-        target_temp_c: polestarClimateTemp,
-        include_battery: Boolean(includeBattery),
-      }),
-    });
-    const data = await res.json();
+    const res = await apiFetchJson(
+      "/api/polestar/climate",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: start ? "start" : "stop",
+          target_temp_c: polestarClimateTemp,
+          include_battery: Boolean(includeBattery),
+        }),
+      },
+      { label: `POST /api/polestar/climate (${start ? "start" : "stop"})`, timeoutMs: 22000 }
+    );
+    const data = res.data;
     if (data && data.status) liveData.polestar = data.status;
-    if (data && !data.ok) {
-      const msg = data.error || data.climate?.message || data.climate?.status || "Climate command failed";
-      showToast(msg, "error");
+    if (!res.ok) {
+      polestarClimateRetryLabel = res.timedOut ? "Timed out · Retry" : "Failed · Retry";
+      showDashboardToast({
+        kind: res.timedOut ? "warn" : "err",
+        title: "Polestar Climate",
+        message: res.error || "Climate command failed",
+        autoDismissMs: 5500,
+      });
+    } else {
+      polestarClimateRetryLabel = "";
+      const st = data?.climate?.status || "SENT";
+      showDashboardToast({
+        kind: "ok",
+        title: "Polestar",
+        message: `${start ? "Preheat started" : "Preheat stopped"} (${st}) · ${res.ms}ms`,
+        autoDismissMs: 3200,
+      });
+      if (data?.status?.climate?.running_status === "pending") {
+        setTimeout(() => refreshPolestar(), 8000);
+      }
     }
-  } catch (e) {
-    showToast("Failed to reach Polestar climate API", "error");
   } finally {
     polestarActionBusy = false;
     syncPolestar3DEnvironment();
-    renderAllWidgets();
+    refreshWidgetsOfType("polestar");
+    refreshWidgetsOfType("commute");
     renderPolestarModal();
+    renderCommuteDepartureCard();
   }
 }
 
 function togglePolestarPreheat() {
+  if (isPolestarCommandBusy()) return;
   const cli = liveData.polestar?.climate;
   const isOn = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
-  sendPolestarClimate(!isOn, polestarLinkBattery);
+  sendPolestarClimate(!isOn, false);
 }
 
 function togglePolestarClimateOnly() {
+  if (isPolestarCommandBusy()) return;
   const cli = liveData.polestar?.climate;
   const isOn = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
   sendPolestarClimate(!isOn, false);
 }
 
 async function togglePolestarBatteryOnly() {
-  if (polestarActionBusy) return;
+  if (isPolestarCommandBusy()) return;
   polestarActionBusy = true;
   const next = !Boolean(liveData.polestar?.battery_preconditioning);
-  renderAllWidgets();
+  refreshWidgetsOfType("polestar");
+  refreshWidgetsOfType("commute");
   renderPolestarModal();
+  renderCommuteDepartureCard();
   try {
     const res = await fetch("/api/polestar/battery-preconditioning", {
       method: "POST",
@@ -5554,15 +6513,22 @@ async function togglePolestarBatteryOnly() {
     const data = await res.json();
     if (data && data.status) liveData.polestar = data.status;
     if (data && !data.ok) {
-      showToast(data.error || data.result?.message || data.result?.status || "Battery preconditioning failed", "error");
+      showDashboardToast({
+        kind: "err",
+        title: "Polestar Battery",
+        message: data.error || data.result?.message || data.result?.status || "Battery preconditioning failed",
+        autoDismissMs: 5000,
+      });
     }
   } catch {
-    showToast("Failed to reach Polestar battery API", "error");
+    showDashboardToast({ kind: "err", title: "Polestar Battery", message: "Failed to reach Polestar battery API", autoDismissMs: 5000 });
   } finally {
     polestarActionBusy = false;
     syncPolestar3DEnvironment();
-    renderAllWidgets();
+    refreshWidgetsOfType("polestar");
+    refreshWidgetsOfType("commute");
     renderPolestarModal();
+    renderCommuteDepartureCard();
   }
 }
 
@@ -5649,33 +6615,66 @@ function renderPolestarModal() {
     // Climate, Battery Preconditioning & Exterior Status in modal
     const cli = ps.climate || null;
     const isCliOn = Boolean(cli && (cli.running_status === "on" || cli.running_status === "pending"));
-    const cliBtn = document.getElementById("ps-modal-climate-btn");
+    const carBusy = isPolestarCommandBusy();
+    const cliBtn = getBtn("ps-modal-climate-btn");
     const cliState = document.getElementById("ps-modal-climate-state");
     const tempVal = document.getElementById("ps-modal-temp-val");
-    if (tempVal) tempVal.textContent = `${polestarClimateTemp.toFixed(1)}°C`;
+    if (tempVal) {
+      tempVal.textContent = `${polestarClimateTemp.toFixed(1)}°C`;
+      const tempStepper = tempVal.closest(".ps-temp-stepper");
+      if (tempStepper) {
+        tempStepper.querySelectorAll("button").forEach((b) => { b.disabled = carBusy; });
+      }
+    }
     if (cliBtn) {
-      cliBtn.disabled = polestarActionBusy;
-      cliBtn.className = `ps-action-btn${isCliOn ? " climate-on" : ""}`;
+      cliBtn.disabled = carBusy;
+      cliBtn.setAttribute("aria-busy", carBusy ? "true" : "false");
+      cliBtn.className = `ps-action-btn${isCliOn ? " climate-on" : ""}${carBusy ? " busy" : ""}`;
     }
     if (cliState) {
-      cliState.textContent = isCliOn ? (cli.running_status === "pending" ? "Pending" : "Heating") : "Off";
+      cliState.innerHTML = carBusy
+        ? `<span class="commute-spinner" aria-hidden="true"></span><span>${escapeHtml(commuteDepartBusy ? "Busy…" : "Waiting…")}</span>`
+        : escapeHtml(isCliOn ? (cli.running_status === "pending" ? "Pending" : "Heating") : "Off");
     }
 
     const isBatOn = Boolean(ps.battery_preconditioning);
-    const batBtn = document.getElementById("ps-modal-battery-btn");
-    const batState = document.getElementById("ps-modal-battery-state");
-    const linkBtn = document.getElementById("ps-modal-link-btn");
-    if (linkBtn) {
-      linkBtn.className = `ps-link-btn${polestarLinkBattery ? " linked" : ""}`;
-      const lbl = linkBtn.querySelector("span");
-      if (lbl) lbl.textContent = polestarLinkBattery ? "Linked" : "Unlinked";
+    const batPill = document.getElementById("ps-modal-battery-pill");
+    if (batPill) {
+      batPill.className = `ps-ext-pill ${isBatOn ? "precond" : ""}`;
+      batPill.textContent = isBatOn ? "Battery: Precond" : "Battery: Idle";
     }
-    if (batBtn) {
-      batBtn.disabled = polestarActionBusy;
-      batBtn.className = `ps-action-btn${isBatOn ? " battery-on" : ""}`;
-    }
-    if (batState) {
-      batState.textContent = isBatOn ? "Active" : "Idle";
+
+    const depRow = document.getElementById("ps-modal-departure-row");
+    if (depRow) {
+      const dep = ps.departure && Date.now() / 1000 <= ps.departure.target_unix + 600 ? ps.departure : null;
+      if (commuteDepartBusy) {
+        depRow.style.display = "flex";
+        depRow.className = "commute-depart-active-bar loading";
+        depRow.setAttribute("aria-busy", "true");
+        depRow.innerHTML = `
+          <div class="commute-depart-active-main">
+            <span class="commute-spinner" aria-hidden="true"></span>
+            <span class="commute-depart-active-txt">${escapeHtml(commuteDepartPendingLabel || "Updating departure…")}</span>
+          </div>
+        `;
+      } else if (dep) {
+        const rem = getRemainingDepartureMin(dep);
+        const info = getCommuteConditioningInfo(rem, dep);
+        const destPart = dep.destination ? ` · ${dep.destination}` : "";
+        depRow.style.display = "flex";
+        depRow.setAttribute("aria-busy", "false");
+        depRow.className = `commute-depart-active-bar${info.mode === "immediate" ? " immediate" : ""}`;
+        depRow.innerHTML = `
+          <div class="commute-depart-active-main">
+            <span class="commute-depart-dot"></span>
+            <span class="commute-depart-active-txt">Depart ${escapeHtml(fmtDepartLabelFromUnix(dep.target_unix))} (${fmtCommuteDuration(rem)})${escapeHtml(destPart)} · <span class="muted" style="font-weight:500">${escapeHtml(info.short)}</span></span>
+          </div>
+          <button type="button" class="commute-depart-cancel" ${carBusy ? "disabled" : ""} onclick="cancelCommuteDeparture(event)" title="Cancel departure" aria-label="Cancel departure">✕</button>
+        `;
+      } else {
+        depRow.style.display = "none";
+        depRow.innerHTML = "";
+      }
     }
 
     const extBox = document.getElementById("ps-modal-ext-box");
@@ -5767,15 +6766,28 @@ function openPolestarModal() {
   openModal("modal-polestar");
 }
 
+let polestarDeparturesOpen = false;
+let polestarTimersData = null;
+let polestarTimersBusy = false;
+let polestarTimerAddHour = 8;
+let polestarTimerAddMin = 30;
+
 function syncPolestarScenePaneVisibility() {
   const overview = document.getElementById("polestar-overview-pane");
+  const departures = document.getElementById("polestar-departures-pane");
   const scene = document.getElementById("polestar-scene-pane");
-  const btn = document.getElementById("polestar-scene-btn");
-  if (overview) overview.style.display = polestarSceneOpen ? "none" : "flex";
+  const sceneBtn = document.getElementById("polestar-scene-btn");
+  const depBtn = document.getElementById("polestar-departures-btn");
+  if (overview) overview.style.display = (polestarSceneOpen || polestarDeparturesOpen) ? "none" : "flex";
+  if (departures) departures.style.display = polestarDeparturesOpen ? "flex" : "none";
   if (scene) scene.style.display = polestarSceneOpen ? "flex" : "none";
-  if (btn) {
-    btn.textContent = polestarSceneOpen ? "← Back" : "✦ Scene";
-    btn.classList.toggle("active", polestarSceneOpen);
+  if (depBtn) {
+    depBtn.textContent = polestarDeparturesOpen ? "← Back" : "Departures";
+    depBtn.classList.toggle("active", polestarDeparturesOpen);
+  }
+  if (sceneBtn) {
+    sceneBtn.textContent = polestarSceneOpen ? "← Back" : "✦ Scene";
+    sceneBtn.classList.toggle("active", polestarSceneOpen);
   }
   if (polestarSceneOpen) {
     const canvas = document.getElementById("polestar-modal-scene-canvas");
@@ -5791,7 +6803,176 @@ function syncPolestarScenePaneVisibility() {
 
 function togglePolestarScenePane() {
   polestarSceneOpen = !polestarSceneOpen;
+  if (polestarSceneOpen) polestarDeparturesOpen = false;
   syncPolestarScenePaneVisibility();
+}
+
+function togglePolestarDeparturesPane() {
+  polestarDeparturesOpen = !polestarDeparturesOpen;
+  if (polestarDeparturesOpen) {
+    polestarSceneOpen = false;
+    renderPolestarTimerPicker();
+    loadPolestarTimers();
+  }
+  syncPolestarScenePaneVisibility();
+}
+
+function renderPolestarTimerPicker() {
+  const hh = document.getElementById("ps-dep-hh");
+  const mm = document.getElementById("ps-dep-mm");
+  if (hh) hh.textContent = String(polestarTimerAddHour).padStart(2, "0");
+  if (mm) mm.textContent = String(polestarTimerAddMin).padStart(2, "0");
+}
+
+function stepPolestarTimerHour(delta) {
+  polestarTimerAddHour = (polestarTimerAddHour + delta + 24) % 24;
+  renderPolestarTimerPicker();
+}
+
+function stepPolestarTimerMin(delta) {
+  polestarTimerAddMin = (polestarTimerAddMin + delta + 60) % 60;
+  renderPolestarTimerPicker();
+}
+
+function renderPolestarTimersList() {
+  const listEl = document.getElementById("ps-departures-list");
+  const countEl = document.getElementById("ps-dep-count");
+  if (!listEl) return;
+  const d = polestarTimersData;
+  if (!d) {
+    if (countEl) countEl.textContent = "0";
+    listEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px">${polestarTimersBusy ? "Loading timers…" : "No timers loaded."}</div>`;
+    return;
+  }
+  const pendingList = (d.pending || []).map((t) => ({ ...t, _state: "Pending", _cls: "pend" }));
+  const pendingIdx = new Set(pendingList.map((t) => t.index));
+  const syncedList = (d.timers || [])
+    .filter((t) => !pendingIdx.has(t.index))
+    .map((t) => ({ ...t, _state: t.activated ? "Active" : "Inactive", _cls: t.activated ? "on" : "off" }));
+  const rows = [...pendingList, ...syncedList];
+  if (countEl) countEl.textContent = String(rows.length);
+  if (!rows.length) {
+    listEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px">No departure timers on vehicle.</div>`;
+    return;
+  }
+  listEl.innerHTML = rows.map((t) => {
+    const timeStr = `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`;
+    const meta = `Slot ${t.index} · ${t.repeat ? "Repeat" : (t.start_date || "One-off")}`;
+    return `
+      <div class="ps-timer-row">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <strong style="font-size:15px;font-variant-numeric:tabular-nums">${timeStr}</strong>
+          <span class="ps-timer-pill ${t._cls}">${t._state}</span>
+          <span class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(meta)}</span>
+        </div>
+        <button type="button" class="ps-btn-danger" ${polestarTimersBusy ? "disabled" : ""} onclick="deletePolestarTimer('${escapeHtml(t.timer_id)}')">Delete</button>
+      </div>
+    `;
+  }).join("");
+}
+
+async function loadPolestarTimers() {
+  polestarTimersBusy = true;
+  renderPolestarTimersList();
+  try {
+    const res = await apiFetchJson("/api/polestar/timers", {}, { label: "GET /api/polestar/timers", timeoutMs: 15000 });
+    if (res.ok && res.data?.data) {
+      polestarTimersData = res.data.data;
+    } else if (!res.ok) {
+      showDashboardToast({
+        kind: res.timedOut ? "warn" : "err",
+        title: "Polestar Timers",
+        message: res.error || "Failed to load timers",
+        autoDismissMs: 4500,
+      });
+    }
+  } finally {
+    polestarTimersBusy = false;
+    renderPolestarTimersList();
+  }
+}
+
+async function addPolestarTimer() {
+  if (polestarTimersBusy || isPolestarCommandBusy()) return;
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), polestarTimerAddHour, polestarTimerAddMin, 0, 0);
+  if (target.getTime() <= now.getTime() + 5 * 60000) {
+    target.setDate(target.getDate() + 1);
+  }
+  const targetUnix = Math.floor(target.getTime() / 1000);
+  polestarTimersBusy = true;
+  renderPolestarTimersList();
+  try {
+    const res = await apiFetchJson(
+      "/api/polestar/departure",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set", target_unix: targetUnix, target_temp_c: polestarClimateTemp }),
+      },
+      { label: "POST /api/polestar/departure (add timer)", timeoutMs: 22000 }
+    );
+    if (res.data?.status) liveData.polestar = res.data.status;
+    if (res.ok) {
+      showDashboardToast({ kind: "ok", title: "Polestar Timers", message: `Timer added (${String(polestarTimerAddHour).padStart(2, "0")}:${String(polestarTimerAddMin).padStart(2, "0")})`, autoDismissMs: 3200 });
+      await loadPolestarTimers();
+    } else {
+      showDashboardToast({ kind: res.timedOut ? "warn" : "err", title: "Polestar Timers", message: res.error || "Add timer failed", autoDismissMs: 5000 });
+    }
+  } finally {
+    polestarTimersBusy = false;
+    renderPolestarTimersList();
+    renderPolestarModal();
+  }
+}
+
+async function deletePolestarTimer(timerId) {
+  if (!timerId || polestarTimersBusy) return;
+  polestarTimersBusy = true;
+  renderPolestarTimersList();
+  try {
+    const res = await apiFetchJson(
+      "/api/polestar/timers/delete",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timer_id: timerId }),
+      },
+      { label: "POST /api/polestar/timers/delete", timeoutMs: 18000 }
+    );
+    if (res.ok) {
+      showDashboardToast({ kind: "ok", title: "Polestar Timers", message: `Delete sent · ${res.ms}ms`, autoDismissMs: 2600 });
+      await loadPolestarTimers();
+    } else {
+      showDashboardToast({ kind: res.timedOut ? "warn" : "err", title: "Polestar Timers", message: res.error || "Delete failed", autoDismissMs: 5000 });
+    }
+  } finally {
+    polestarTimersBusy = false;
+    renderPolestarTimersList();
+  }
+}
+
+async function deleteAllPolestarTimers() {
+  if (polestarTimersBusy) return;
+  polestarTimersBusy = true;
+  renderPolestarTimersList();
+  try {
+    const res = await apiFetchJson(
+      "/api/polestar/timers/delete-all",
+      { method: "POST" },
+      { label: "POST /api/polestar/timers/delete-all", timeoutMs: 90000 }
+    );
+    if (res.ok) {
+      showDashboardToast({ kind: "ok", title: "Polestar Timers", message: res.data?.result?.message || "Delete all sent", autoDismissMs: 3200 });
+      await loadPolestarTimers();
+      refreshPolestar();
+    } else {
+      showDashboardToast({ kind: res.timedOut ? "warn" : "err", title: "Polestar Timers", message: res.error || "Delete all failed", autoDismissMs: 5000 });
+    }
+  } finally {
+    polestarTimersBusy = false;
+    renderPolestarTimersList();
+  }
 }
 
 function _activateSceneChip(btn) {
@@ -7455,6 +8636,10 @@ Object.assign(window, {
   loadWeather, openWeatherModal, openLocationPicker, toggleLocationDrawer,
   onLocationSearchInput, selectLocationFromEl, selectLocation, useBrowserLocation,
   loadCommute, openCommuteModal, setCommuteModalTab, refreshCommuteWidget,
+  toggleCommuteQuickPop, openCommuteCustomTimeFromWidget, selectCommuteRouteForDeparture,
+  toggleCommuteCustomTime, adjustCommuteDepartureTemp, setCommuteSliderStop,
+  onCommuteCustomTimeChange, stepCommuteCustomMinutes, stepCommuteCustomHour, stepCommuteCustomClockMinute, startCommuteSliderDrag,
+  scheduleCommuteDeparture, cancelCommuteDeparture,
   onCommuteSearchInput, onCommuteOriginInput, resetCommuteOrigin,
   addCommuteDestinationFromEl, removeCommuteDestination, renameCommuteDestination,
   setCommuteOriginFromEl, setCommuteIdleMode, applyCommuteCurvePreset,
@@ -7470,7 +8655,9 @@ Object.assign(window, {
   setPolestarMorphMode, setSpotifyMorphMode, cyclePolestarMorphMode, cycleSpotifyMorphMode,
   openPolestarModal, refreshPolestar, connectPolestar, disconnectPolestar,
   setPolestarColor, resetPolestarView, setPolestarThreshold, openPolestarMapModal,
-  togglePolestarScenePane, setPolestarSceneWeather, setPolestarSceneSky,
+  togglePolestarScenePane, togglePolestarDeparturesPane, loadPolestarTimers,
+  stepPolestarTimerHour, stepPolestarTimerMin, addPolestarTimer, deletePolestarTimer, deleteAllPolestarTimers,
+  setPolestarSceneWeather, setPolestarSceneSky,
   setPolestarSceneLights, setPolestarSceneSlider, togglePolestarScenePart, resetPolestarScene,
   togglePolestarPreheat, togglePolestarClimateOnly, togglePolestarBatteryOnly,
   adjustPolestarTemp, togglePolestarBatteryLink,
@@ -7993,6 +9180,7 @@ window.setMorphPopoverOrient = setMorphPopoverOrient;
 window.setMorphPopoverMode = setMorphPopoverMode;
 
 window.openSettingsModal = openSettingsModal;
+window.clearApiCallLog = clearApiCallLog;
 window.closeSettingsModal = closeSettingsModal;
 window.setSettingsTab = setSettingsTab;
 window.syncSettingsUi = syncSettingsUi;

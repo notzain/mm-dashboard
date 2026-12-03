@@ -185,9 +185,10 @@ pub fn fetch_route(
     to_lat: f64,
     to_lon: f64,
     tomtom_key: Option<&str>,
+    depart_at: Option<&str>,
 ) -> CommuteRoute {
     if let Some(key) = tomtom_key.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(route) = fetch_route_tomtom(from_lat, from_lon, to_lat, to_lon, key) {
+        if let Some(route) = fetch_route_tomtom(from_lat, from_lon, to_lat, to_lon, key, depart_at) {
             return route;
         }
     }
@@ -200,9 +201,15 @@ fn fetch_route_tomtom(
     to_lat: f64,
     to_lon: f64,
     key: &str,
+    depart_at: Option<&str>,
 ) -> Option<CommuteRoute> {
+    let depart_param = depart_at
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 40)
+        .map(|s| format!("&departAt={}", encode_path_segment(s)))
+        .unwrap_or_default();
     let url = format!(
-        "https://api.tomtom.com/routing/1/calculateRoute/{from_lat},{from_lon}:{to_lat},{to_lon}/json?traffic=true&travelMode=car&key={key}"
+        "https://api.tomtom.com/routing/1/calculateRoute/{from_lat},{from_lon}:{to_lat},{to_lon}/json?traffic=true&travelMode=car{depart_param}&key={key}"
     );
     let resp = ureq::get(&url)
         .set("User-Agent", "mm-dashboard/0.1")
